@@ -10,7 +10,10 @@ api.interceptors.response.use(
     if (err.response?.status === 401) {
       localStorage.removeItem("token");
       delete api.defaults.headers.common["Authorization"];
-      window.location.href = "/login";
+      const path = window.location.pathname;
+      if (!["/login", "/register", "/forgot-password", "/"].includes(path)) {
+        window.location.href = "/login";
+      }
     }
     return Promise.reject(err);
   }
@@ -23,7 +26,7 @@ export interface UploadResponse {
 }
 
 export interface AnalysisResultResponse {
-  status: "done" | "pending";
+  status: "done" | "pending" | "error";
   risk_score?: number;
   anomalies?: {
     type: string;
@@ -34,9 +37,14 @@ export interface AnalysisResultResponse {
     reason?: string;
     red_flags?: string[];
     suggested_action?: string;
+    rows?: number[];
+    source?: string;
   }[];
-  report_path?: string;
+  data_quality?: { type: string; severity: string; description: string; rows?: number[] }[];
+  llm_status?: string;
+  engine_version?: string;
   filename?: string;
+  error?: string;
 }
 
 export interface HistoryItem {
@@ -137,7 +145,8 @@ export const getOrganization = async () => {
   return api.get<OrganizationInfo | null>("/organizations/me");
 };
 
-export const updateOrganization = async (data: { name?: string; subscription_tier?: string }) => {
+// L'abonnement ne se modifie que par un paiement vérifié (voir createCheckoutSession).
+export const updateOrganization = async (data: { name?: string }) => {
   return api.patch<OrganizationInfo>("/organizations/me", data);
 };
 

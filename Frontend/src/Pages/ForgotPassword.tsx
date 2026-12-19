@@ -24,7 +24,7 @@ export const ForgotPassword = () => {
     try {
       await forgotPassword(email);
       setInfo(
-        "Si un compte existe pour cet email, un code à 6 chiffres vous a été envoyé (valable 30 minutes)."
+        "Si un compte existe pour cet email, un code à 6 chiffres vous a été envoyé (valable 15 minutes)."
       );
       setStep("reset");
     } catch (err: any) {
@@ -80,7 +80,7 @@ export const ForgotPassword = () => {
       {step === "email" ? (
         <form onSubmit={handleSendOtp} className="space-y-4">
           <p className="text-gray-400 text-sm text-center">
-            Entrez votre email. Un code de vérification (OTP) vous sera envoyé, valable 30 minutes.
+            Entrez votre email. Un code de vérification (OTP) vous sera envoyé, valable 15 minutes.
           </p>
           <div>
             <label className="text-xs text-gray-400 block mb-1.5">Email</label>
@@ -116,11 +116,11 @@ export const ForgotPassword = () => {
             <div className="relative">
               <input
                 type={showPassword ? "text" : "password"}
-                placeholder="6 caractères minimum"
+                placeholder="10 caractères minimum, lettres et chiffres"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="input pr-12"
-                minLength={6}
+                minLength={10}
                 required
               />
               <button
@@ -144,7 +144,7 @@ export const ForgotPassword = () => {
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
               className="input"
-              minLength={6}
+              minLength={10}
               required
             />
           </div>

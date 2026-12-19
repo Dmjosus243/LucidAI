@@ -58,11 +58,11 @@ export const Register = () => {
           <div className="relative">
             <input
               type={showPassword ? "text" : "password"}
-              placeholder="6 caractères minimum"
+              placeholder="10 caractères minimum, lettres et chiffres"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="input pr-12"
-              minLength={6}
+              minLength={10}
               required
             />
             <button

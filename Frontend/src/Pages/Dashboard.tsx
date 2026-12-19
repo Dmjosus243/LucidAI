@@ -49,7 +49,13 @@ export const Dashboard = () => {
         attempts++;
         try {
           const resultRes = await getResults(aId);
-          if (resultRes.data.status === "done") {
+          if (resultRes.data.status === "error") {
+            clearInterval(interval);
+            setPollInterval(null);
+            setStatus("error");
+            setErrorMessage(resultRes.data.error || "Le fichier n'a pas pu être analysé.");
+            getHistory().then((r) => setHistory(r.data)).catch(() => {});
+          } else if (resultRes.data.status === "done") {
             setResults(resultRes.data);
             setStatus("done");
             clearInterval(interval);
@@ -123,6 +129,19 @@ export const Dashboard = () => {
                 </svg>
                 Audit terminé pour {results.filename}
               </div>
+              {results.data_quality && results.data_quality.length > 0 && (
+                <div className="text-yellow-300 bg-yellow-400/10 border border-yellow-400/25 p-4 rounded-xl text-sm space-y-1">
+                  <p className="font-semibold">Qualité des données</p>
+                  {results.data_quality.map((q, i) => (
+                    <p key={i} className="text-xs">{q.description}</p>
+                  ))}
+                </div>
+              )}
+              {results.llm_status === "degraded" && (
+                <p className="text-xs text-gray-400">
+                  La revue IA n'a pas pu être effectuée : seuls les contrôles automatiques ont été appliqués.
+                </p>
+              )}
               {analysisId && <ReportGenerator analysisId={analysisId} />}
             </div>
           )}

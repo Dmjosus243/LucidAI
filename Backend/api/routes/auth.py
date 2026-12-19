@@ -1,89 +1,48 @@
-from fastapi import APIRouter, HTTPException, Depends, Request
-from sqlalchemy.orm import Session
-from pydantic import BaseModel
-import uuid
-import secrets
 import datetime
+import secrets
+import uuid
 
-from database import get_db, Profile, Organization, PasswordReset
-from api.dependencies import hash_password, verify_password, create_access_token, get_current_user
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy.orm import Session
+
 from api.audit import log_action
+from api.dependencies import (
+    Role, client_ip, create_access_token, get_current_user, hash_otp, hash_password,
+    normalize_email, validate_password_strength, verify_password,
+)
 from api.mailer import send_email
-from config import config
+from api.ratelimit import limiter
+from database import Organization, PasswordReset, Profile, get_db, utcnow
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
+OTP_TTL_MINUTES = 15
+OTP_MAX_ATTEMPTS = 5
+
+
 class RegisterRequest(BaseModel):
-    email: str
-    password: str
-    full_name: str
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=200)
+    full_name: str = Field(min_length=1, max_length=120)
+
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=200)
+
 
 class ForgotPasswordRequest(BaseModel):
-    email: str
+    email: str = Field(max_length=254)
+
 
 class ResetPasswordRequest(BaseModel):
-    email: str
-    otp: str
-    new_password: str
+    email: str = Field(max_length=254)
+    otp: str = Field(max_length=12)
+    new_password: str = Field(max_length=200)
 
-class AuthResponse(BaseModel):
-    token: str
-    user: dict
 
-@router.post("/register")
-async def register(req: RegisterRequest, request: Request, db: Session = Depends(get_db)):
-    existing = db.query(Profile).filter(Profile.email == req.email).first()
-    if existing:
-        raise HTTPException(400, "Email déjà utilisé")
-
-    user_id = str(uuid.uuid4())
-    org_id = str(uuid.uuid4())
-
-    org = Organization(id=org_id, name=f"{req.full_name}'s Organization")
-    db.add(org)
-
-    user = Profile(
-        id=user_id,
-        email=req.email,
-        hashed_password=hash_password(req.password),
-        full_name=req.full_name,
-        organization_id=org_id,
-        role="org_admin",
-        is_active=True,
-    )
-    db.add(user)
-    db.commit()
-
-    log_action(db, user_id, "register", {"email": req.email}, request.client.host if request.client else None)
-
-    token = create_access_token(user_id)
-    return AuthResponse(
-        token=token,
-        user={"id": user_id, "email": req.email, "full_name": req.full_name, "role": "org_admin", "organization_id": org_id}
-    )
-
-@router.post("/login")
-async def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
-    user = db.query(Profile).filter(Profile.email == req.email).first()
-    if not user or not verify_password(req.password, user.hashed_password):
-        raise HTTPException(401, "Email ou mot de passe incorrect")
-    if user.is_active is False:
-        raise HTTPException(403, "Compte désactivé")
-
-    log_action(db, str(user.id), "login", {"email": req.email}, request.client.host if request.client else None)
-
-    token = create_access_token(str(user.id))
-    return AuthResponse(
-        token=token,
-        user={"id": str(user.id), "email": user.email, "full_name": user.full_name, "role": user.role, "organization_id": str(user.organization_id) if user.organization_id else None}
-    )
-
-@router.get("/me")
-async def get_me(user: Profile = Depends(get_current_user)):
+def user_payload(user: Profile) -> dict:
     return {
         "id": str(user.id),
         "email": user.email,
@@ -92,99 +51,145 @@ async def get_me(user: Profile = Depends(get_current_user)):
         "organization_id": str(user.organization_id) if user.organization_id else None,
     }
 
-@router.post("/forgot-password")
-async def forgot_password(
-    req: ForgotPasswordRequest,
-    request: Request,
-    db: Session = Depends(get_db),
-):
-    user = db.query(Profile).filter(Profile.email == req.email.lower().strip()).first()
-    if not user:
-        # Réponse identique pour éviter de révéler si l'email existe
-        return {"ok": True}
 
-    # Invalider les anciens OTP de cet utilisateur
-    db.query(PasswordReset).filter(
-        PasswordReset.user_id == user.id,
-        PasswordReset.used.is_(False)
-    ).update({"used": True})
+@router.post("/register")
+@limiter.limit("5/hour")
+def register(req: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    email = normalize_email(req.email)
+    validate_password_strength(req.password)
+    full_name = req.full_name.strip()
+
+    if db.query(Profile).filter(Profile.email == email).first():
+        raise HTTPException(400, "Impossible de créer ce compte avec cet email")
+
+    org = Organization(id=uuid.uuid4(), name=f"Organisation de {full_name}"[:120])
+    db.add(org)
+    user = Profile(
+        id=uuid.uuid4(),
+        email=email,
+        hashed_password=hash_password(req.password),
+        full_name=full_name,
+        organization_id=org.id,
+        role=Role.ORG_ADMIN.value,
+        is_active=True,
+        token_version=0,
+    )
+    db.add(user)
     db.commit()
 
-    otp = f"{secrets.randbelow(1000000):06d}"
-    expires_at = datetime.datetime.utcnow() + datetime.timedelta(minutes=30)
+    log_action(db, user.id, "register", {"email": email}, client_ip(request), org.id)
+    return {"token": create_access_token(user), "user": user_payload(user)}
 
-    reset = PasswordReset(
-        id=str(uuid.uuid4()),
-        user_id=user.id,
-        otp=otp,
-        expires_at=expires_at,
-        used=False,
-    )
-    db.add(reset)
+
+@router.post("/login")
+@limiter.limit("10/minute")
+def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    email = normalize_email(req.email)
+    user = db.query(Profile).filter(Profile.email == email).first()
+    # verify_password est toujours appelé (hash factice si l'email n'existe pas)
+    password_ok = verify_password(req.password, user.hashed_password if user else None)
+    if not user or not password_ok:
+        log_action(db, user.id if user else None, "login.failed", {"email": email}, client_ip(request))
+        raise HTTPException(401, "Email ou mot de passe incorrect")
+    if user.is_active is False:
+        raise HTTPException(403, "Compte désactivé")
+
+    log_action(db, user.id, "login", {}, client_ip(request), user.organization_id)
+    return {"token": create_access_token(user), "user": user_payload(user)}
+
+
+@router.get("/me")
+def get_me(user: Profile = Depends(get_current_user)):
+    return user_payload(user)
+
+
+@router.post("/logout-all")
+def logout_all(request: Request, db: Session = Depends(get_db), user: Profile = Depends(get_current_user)):
+    """Invalide toutes les sessions ouvertes de l'utilisateur (tous appareils)."""
+    user.token_version = int(user.token_version or 0) + 1
     db.commit()
-
-    log_action(
-        db, str(user.id), "auth.forgot_password",
-        {"email": req.email},
-        request.client.host if request.client else None,
-    )
-
-    send_email(
-        to=req.email,
-        subject="Réinitialisation de votre mot de passe LucidAI",
-        text_body=(
-            f"Bonjour {user.full_name or ''},\n\n"
-            f"Votre code de réinitialisation est : {otp}\n\n"
-            f"Ce code est valable 30 minutes. Si vous n'êtes pas à l'origine de cette demande, ignorez cet email.\n\n"
-            f"L'équipe LucidAI"
-        ),
-        html_body=(
-            f"<p>Bonjour <strong>{user.full_name or ''}</strong>,</p>"
-            f"<p>Votre code de réinitialisation est :</p>"
-            f"<p style='font-size:28px;font-weight:bold;letter-spacing:6px'>{otp}</p>"
-            f"<p>Ce code est <strong>valable 30 minutes</strong>. Si vous n'êtes pas à l'origine de cette demande, ignorez cet email.</p>"
-            f"<p>L'équipe LucidAI</p>"
-        ),
-    )
-
+    log_action(db, user.id, "auth.logout_all", {}, client_ip(request), user.organization_id)
     return {"ok": True}
 
-@router.post("/reset-password")
-async def reset_password(
-    req: ResetPasswordRequest,
-    request: Request,
-    db: Session = Depends(get_db),
-):
-    user = db.query(Profile).filter(Profile.email == req.email.lower().strip()).first()
-    if not user:
-        raise HTTPException(404, "Email introuvable")
 
-    now = datetime.datetime.utcnow()
+@router.post("/forgot-password")
+@limiter.limit("5/hour")
+def forgot_password(req: ForgotPasswordRequest, request: Request, db: Session = Depends(get_db)):
+    email = normalize_email(req.email)
+    user = db.query(Profile).filter(Profile.email == email).first()
+    # Même réponse que l'email existe ou non
+    if not user or user.is_active is False:
+        return {"ok": True}
+
+    db.query(PasswordReset).filter(
+        PasswordReset.user_id == user.id, PasswordReset.used.is_(False)
+    ).update({"used": True})
+
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+    db.add(PasswordReset(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        otp=hash_otp(otp),
+        attempts=0,
+        expires_at=utcnow() + datetime.timedelta(minutes=OTP_TTL_MINUTES),
+        used=False,
+    ))
+    db.commit()
+
+    log_action(db, user.id, "auth.forgot_password", {}, client_ip(request), user.organization_id)
+
+    send_email(
+        to=user.email,
+        subject="Réinitialisation de votre mot de passe LucidAI",
+        text_body=(
+            f"Bonjour,\n\nVotre code de réinitialisation est : {otp}\n\n"
+            f"Ce code est valable {OTP_TTL_MINUTES} minutes. Si vous n'êtes pas à l'origine "
+            f"de cette demande, ignorez cet email.\n\nL'équipe LucidAI"
+        ),
+        html_body=(
+            "<p>Bonjour,</p><p>Votre code de réinitialisation est :</p>"
+            f"<p style='font-size:28px;font-weight:bold;letter-spacing:6px'>{otp}</p>"
+            f"<p>Ce code est <strong>valable {OTP_TTL_MINUTES} minutes</strong>. Si vous n'êtes pas "
+            "à l'origine de cette demande, ignorez cet email.</p><p>L'équipe LucidAI</p>"
+        ),
+    )
+    return {"ok": True}
+
+
+INVALID_OTP = "Code invalide ou expiré. Demandez un nouveau code."
+
+
+@router.post("/reset-password")
+@limiter.limit("10/hour")
+def reset_password(req: ResetPasswordRequest, request: Request, db: Session = Depends(get_db)):
+    email = normalize_email(req.email)
+    user = db.query(Profile).filter(Profile.email == email).first()
+    if not user:
+        raise HTTPException(400, INVALID_OTP)  # même message : pas d'énumération des comptes
+
     reset = (
         db.query(PasswordReset)
-        .filter(
-            PasswordReset.user_id == user.id,
-            PasswordReset.used.is_(False),
-            PasswordReset.otp == req.otp.strip(),
-        )
+        .filter(PasswordReset.user_id == user.id, PasswordReset.used.is_(False))
         .order_by(PasswordReset.created_at.desc())
         .first()
     )
-    if not reset:
-        raise HTTPException(400, "Code OTP invalide")
-    if reset.expires_at < now:
-        raise HTTPException(400, "Le code OTP a expiré (30 minutes)")
-    if len(req.new_password) < 6:
-        raise HTTPException(400, "Le mot de passe doit contenir au moins 6 caractères")
+    if not reset or reset.expires_at < utcnow() or reset.attempts >= OTP_MAX_ATTEMPTS:
+        raise HTTPException(400, INVALID_OTP)
+
+    if not secrets.compare_digest(reset.otp, hash_otp(req.otp)):
+        reset.attempts += 1
+        if reset.attempts >= OTP_MAX_ATTEMPTS:
+            reset.used = True  # code brûlé après 5 erreurs
+        db.commit()
+        log_action(db, user.id, "auth.reset_password_failed", {"attempts": reset.attempts}, client_ip(request))
+        raise HTTPException(400, INVALID_OTP)
+
+    validate_password_strength(req.new_password)
 
     user.hashed_password = hash_password(req.new_password)
+    user.token_version = int(user.token_version or 0) + 1  # déconnecte toutes les sessions
     reset.used = True
     db.commit()
 
-    log_action(
-        db, str(user.id), "auth.reset_password",
-        {"email": req.email},
-        request.client.host if request.client else None,
-    )
-
+    log_action(db, user.id, "auth.reset_password", {}, client_ip(request), user.organization_id)
     return {"ok": True, "message": "Mot de passe réinitialisé avec succès"}

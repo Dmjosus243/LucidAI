@@ -10,14 +10,26 @@ export interface Anomaly {
   reason?: string;
   red_flags?: string[];
   suggested_action?: string;
+  rows?: number[];
+  source?: string;
+}
+
+export interface DataQualityIssue {
+  type: string;
+  severity: string;
+  description: string;
+  rows?: number[];
 }
 
 export interface AnalysisResult {
-  status: "done" | "pending";
+  status: "done" | "pending" | "error";
   risk_score?: number;
   anomalies?: Anomaly[];
-  report_path?: string;
+  data_quality?: DataQualityIssue[];
+  llm_status?: string;
+  engine_version?: string;
   filename?: string;
+  error?: string;
 }
 
 type AnalysisStatus = "idle" | "uploading" | "analyzing" | "done" | "error";

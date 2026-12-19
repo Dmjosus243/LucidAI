@@ -1,257 +1,351 @@
-import pandas as pd
-import numpy as np
+"""
+Moteur d'audit déterministe de LucidAI (v2).
+
+Entrée : DataFrame préparé par engine.preprocessing (colonnes canoniques
+amount, date, vendor, tax_rate, reference, _row).
+
+Trois moteurs :
+1. Règles (doublons, montants ronds, TVA, liste de surveillance, avoirs,
+   montants juste sous le seuil d'approbation) ;
+2. Statistique robuste (médiane / MAD sur l'échelle logarithmique) ;
+3. Fractionnement (plusieurs paiements proches du seuil au même fournisseur
+   dans une fenêtre glissante de N jours).
+
+Chaque anomalie indique les numéros de ligne concernés (tels qu'affichés dans
+Excel) pour que l'auditeur puisse retrouver les pièces.
+"""
+from __future__ import annotations
+
+import difflib
 import logging
+import math
+import re
+import unicodedata
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+from config import config
 
 logger = logging.getLogger(__name__)
 
-REQUIRED_COLUMNS = ["amount", "date", "vendor"]
-OPTIONAL_COLUMNS = ["tax_rate"]
-
+ENGINE_VERSION = "2.0.0"
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+SEVERITY_FLOOR = {"critical": 60, "high": 40, "medium": 20, "low": 5}
 
-# Fournisseurs considérés comme non approuvés / à risque (base locale ajustable)
-BLACKLISTED_VENDORS = [
-    "UNKNOWN VENDOR", "OFFSHORE CORP", "CASH PAYMENT",
-    "SHELL HOLDINGS", "SOCIETE FANTOME", "DOSSIER CASH",
-]
+_LEGAL_FORMS = r"\b(SARL|SARLU|SA|SAS|SASU|SPRL|SUARL|SNC|ETS|ETABLISSEMENTS|LTD|LIMITED|INC|LLC|GMBH|CIE|CO)\b"
 
 
-def _safe_dict(row: pd.Series) -> dict:
-    d = row.to_dict()
-    return {k: (None if isinstance(v, float) and np.isnan(v) else v) for k, v in d.items()}
+@dataclass
+class AuditSettings:
+    currency: str = field(default_factory=lambda: config.AUDIT_CURRENCY)
+    round_threshold: float = field(default_factory=lambda: config.AUDIT_ROUND_AMOUNT_THRESHOLD)
+    round_multiple: float = field(default_factory=lambda: config.AUDIT_ROUND_AMOUNT_MULTIPLE)
+    approval_threshold: float = field(default_factory=lambda: config.AUDIT_APPROVAL_THRESHOLD)
+    split_window_days: int = field(default_factory=lambda: config.AUDIT_SPLIT_WINDOW_DAYS)
+    valid_vat_rates: list[float] = field(default_factory=lambda: list(config.AUDIT_VALID_VAT_RATES))
+    blacklist: list[str] = field(default_factory=lambda: list(config.AUDIT_BLACKLIST))
+    robust_z_threshold: float = 3.5
+    min_rows_for_stats: int = 8
+
+    def as_dict(self) -> dict:
+        return {k: getattr(self, k) for k in self.__dataclass_fields__}
 
 
-def _fmt_amount(v) -> str:
+def normalize_vendor(name) -> str:
+    s = unicodedata.normalize("NFKD", str(name or "")).encode("ascii", "ignore").decode("ascii").upper()
+    s = re.sub(r"[^A-Z0-9 ]+", " ", s)
+    s = re.sub(_LEGAL_FORMS, " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _fmt(v, currency: str) -> str:
     try:
-        return f"{float(v):,.2f}".replace(",", " ").replace(".", ",")
+        return f"{float(v):,.2f}".replace(",", " ").replace(".", ",") + f" {currency}"
     except (TypeError, ValueError):
         return "?"
 
 
+def _rows(df: pd.DataFrame) -> list[int]:
+    return [int(r) for r in df["_row"].tolist()] if "_row" in df.columns else []
+
+
+def _ref(row: pd.Series) -> dict:
+    out = {}
+    for k in ("amount", "date", "vendor", "tax_rate", "reference"):
+        if k in row.index:
+            v = row[k]
+            if isinstance(v, float) and math.isnan(v):
+                v = None
+            elif isinstance(v, pd.Timestamp):
+                v = None if pd.isna(v) else v.strftime("%Y-%m-%d")
+            elif v is pd.NaT:
+                v = None
+            out[k] = v
+    return out
+
+
+def _anomaly(type_, severity, confidence, description, rows, *, source="rules", reference=None,
+             summary="", reason="", red_flags=None, suggested_action="") -> dict:
+    return {
+        "type": type_,
+        "severity": severity,
+        "confidence": round(float(confidence), 2),
+        "description": description,
+        "rows": rows,
+        "reference": reference or {},
+        "summary": summary,
+        "reason": reason,
+        "red_flags": red_flags or [],
+        "suggested_action": suggested_action,
+        "source": source,
+    }
+
+
 class RulesEngine:
-    @staticmethod
-    def _validate_columns(df: pd.DataFrame) -> list[str]:
-        missing = [col for col in REQUIRED_COLUMNS if col not in df.columns]
-        if missing:
-            logger.warning("Colonnes manquantes dans le DataFrame : %s", missing)
-        return missing
-
     # ------------------------------------------------------------------
-    # MOTEUR 1 : RÈGLES DÉTERMINISTES (motifs suspects connus)
+    # MOTEUR 1 : RÈGLES
     # ------------------------------------------------------------------
     @staticmethod
-    def _rule_engine(df: pd.DataFrame) -> list:
-        anomalies = []
-        safe_amount = df['amount'] if 'amount' in df.columns else pd.Series(dtype=float)
-        safe_vendor = df['vendor'] if 'vendor' in df.columns else pd.Series(dtype=str)
-        safe_date = df['date'] if 'date' in df.columns else pd.Series(dtype=str)
+    def _rule_engine(df: pd.DataFrame, s: AuditSettings) -> list[dict]:
+        out: list[dict] = []
+        cur = s.currency
+        has_amount = "amount" in df.columns
+        amounts = df["amount"] if has_amount else pd.Series(dtype=float)
 
-        # Règle R1 : Transactions en double (mêmes montant + date + fournisseur)
-        dup_cols = [c for c in ['amount', 'date', 'vendor'] if c in df.columns]
-        if dup_cols:
-            dupes = df[df.duplicated(subset=dup_cols, keep=False)]
-            for _, row in dupes.iterrows():
-                anomalies.append({
-                    "type": "Trans.En double",
-                    "severity": "high",
-                    "confidence": 0.85,
-                    "description": f"Transaction en double : {_fmt_amount(row.get('amount'))} CDF",
-                    "reference": _safe_dict(row),
-                    "summary": "Une transaction identique existe déjà (même montant, date et fournisseur).",
-                    "reason": "Deux écritures présentent exactement le même montant, la même date et le même fournisseur.",
-                    "red_flags": ["Duplicata exact", "Risque de double paiement"],
-                    "suggested_action": "Vérifier si la transaction a déjà été payée et annuler le doublon.",
-                })
+        # R1 : doublons exacts (montant + date + fournisseur), un signalement par groupe
+        dup_cols = [c for c in ("amount", "date", "vendor") if c in df.columns]
+        if len(dup_cols) >= 2 and has_amount:
+            valid = df.dropna(subset=dup_cols)
+            dupes = valid[valid.duplicated(subset=dup_cols, keep=False)]
+            for _, g in dupes.groupby(dup_cols, dropna=False, sort=False):
+                first = g.iloc[0]
+                out.append(_anomaly(
+                    "Transaction en double", "high", 0.85,
+                    f"{len(g)} écritures identiques : {_fmt(first['amount'], cur)}"
+                    + (f" à {first['vendor']}" if "vendor" in g.columns else ""),
+                    _rows(g), reference=_ref(first),
+                    summary="Plusieurs écritures ont le même montant, la même date et le même fournisseur.",
+                    reason="Les champs montant, date et fournisseur sont strictement identiques.",
+                    red_flags=["Duplicata exact", "Risque de double paiement"],
+                    suggested_action="Vérifier si la facture a été payée plusieurs fois et annuler le doublon.",
+                ))
 
-        # Règle R2 : Montants ronds élevés (>= 10000, multiple de 1000)
-        if 'amount' in df.columns:
-            large_round = df[(df['amount'] >= 10000) & (df['amount'] % 1000 == 0)]
-            for _, row in large_round.iterrows():
-                anomalies.append({
-                    "type": "Montant rond élevé",
-                    "severity": "medium",
-                    "confidence": 0.5,
-                    "description": f"Montant rond élevé : {_fmt_amount(row['amount'])} CDF — vérifier l'approbation",
-                    "reference": _safe_dict(row),
-                    "summary": "Un montant rond et élevé peut masquer un paiement non approuvé.",
-                    "reason": f"Le montant {_fmt_amount(row['amount'])} CDF est rond et supérieur au seuil d'alerte.",
-                    "red_flags": ["Montant rond", "Montant élevé"],
-                    "suggested_action": "Confirmer l'existence d'une pièce justificative et d'une validation hiérarchique.",
-                })
+        # R2 : montants ronds élevés
+        if has_amount and s.round_multiple > 0:
+            mask = (amounts.abs() >= s.round_threshold) & ((amounts % s.round_multiple) == 0)
+            for _, row in df[mask].iterrows():
+                out.append(_anomaly(
+                    "Montant rond élevé", "medium", 0.5,
+                    f"Montant rond de {_fmt(row['amount'], cur)}", [int(row["_row"])], reference=_ref(row),
+                    summary="Un montant rond et élevé peut correspondre à une estimation ou à un paiement non justifié.",
+                    reason=f"Multiple de {_fmt(s.round_multiple, cur)} et supérieur à {_fmt(s.round_threshold, cur)}.",
+                    red_flags=["Montant rond", "Montant élevé"],
+                    suggested_action="Contrôler la pièce justificative et la validation hiérarchique.",
+                ))
 
-        # Règle R3 : Taux de TVA invalide
-        if 'tax_rate' in df.columns and 'amount' in df.columns:
-            invalid_tax = df[(df['tax_rate'] > 0.25) | (df['tax_rate'] < 0)]
-            for _, row in invalid_tax.iterrows():
-                anomalies.append({
-                    "type": "TVA invalide",
-                    "severity": "critical",
-                    "confidence": 0.9,
-                    "description": f"Taux de TVA invalide : {row['tax_rate']}%",
-                    "reference": _safe_dict(row),
-                    "summary": "Un taux de TVA hors des bornes autorisées (0–25%) a été détecté.",
-                    "reason": f"Le taux enregistré est de {row['tax_rate']}%, hors de la plage SYSCOHADA/OHADA usuelle.",
-                    "red_flags": ["TVA hors plage", "Risque fiscal"],
-                    "suggested_action": "Corriger le taux de TVA conformément à la réglementation en vigueur.",
-                })
+        # R3 : taux de TVA non prévu par la réglementation
+        if "tax_rate" in df.columns and s.valid_vat_rates:
+            rates = df["tax_rate"]
+            valid_rates = np.array(s.valid_vat_rates)
+            invalid = rates.notna() & rates.map(
+                lambda r: bool(np.min(np.abs(valid_rates - r)) > 0.05) if pd.notna(r) else False
+            )
+            for _, row in df[invalid].iterrows():
+                out.append(_anomaly(
+                    "TVA invalide", "high", 0.8,
+                    f"Taux de TVA de {row['tax_rate']:g} % (taux attendus : "
+                    + ", ".join(f"{r:g} %" for r in s.valid_vat_rates) + ")",
+                    [int(row["_row"])], reference=_ref(row),
+                    summary="Le taux de TVA appliqué ne correspond à aucun taux légal configuré.",
+                    reason=f"Taux relevé : {row['tax_rate']:g} %.",
+                    red_flags=["TVA hors barème", "Risque fiscal"],
+                    suggested_action="Corriger le taux ou documenter le régime particulier appliqué.",
+                ))
 
-        # Règle R4 : Fournisseurs non approuvés / à risque
-        if 'vendor' in df.columns:
-            blacklisted = df[df['vendor'].astype(str).str.upper().isin(BLACKLISTED_VENDORS)]
-            for _, row in blacklisted.iterrows():
-                anomalies.append({
-                    "type": "Fournisseur à risque",
-                    "severity": "critical",
-                    "confidence": 0.9,
-                    "description": f"Fournisseur non approuvé : {row['vendor']}",
-                    "reference": _safe_dict(row),
-                    "summary": "Paiement vers un fournisseur figurant sur la liste à risque.",
-                    "reason": f"Le fournisseur « {row['vendor']} » est en liste de surveillance.",
-                    "red_flags": ["Fournisseur interdit", "Blanchiment potentiel"],
-                    "suggested_action": "Interrompre le paiement et ouvrir une enquête de contrôle interne.",
-                })
+        # R4 : fournisseurs de la liste de surveillance (comparaison approchée)
+        if "vendor" in df.columns and s.blacklist:
+            watch = [(b, normalize_vendor(b)) for b in s.blacklist if normalize_vendor(b)]
+            cache: dict[str, str | None] = {}
 
-        # Règle R5 : Transactions négatives (réductions/avoirs non justifiés)
-        if 'amount' in df.columns:
-            negative = df[df['amount'] < 0]
-            for _, row in negative.iterrows():
-                anomalies.append({
-                    "type": "Transaction négative",
-                    "severity": "low",
-                    "confidence": 0.4,
-                    "description": f"Transaction négative : {_fmt_amount(row['amount'])} CDF — à justifier",
-                    "reference": _safe_dict(row),
-                    "summary": "Une écriture négative représente un avoir ou une annulation à justifier.",
-                    "reason": f"Le montant {_fmt_amount(row['amount'])} CDF est négatif.",
-                    "red_flags": ["Avoir non justifié"],
-                    "suggested_action": "Justifier l'écriture négative par une pièce comptable correspondante.",
-                })
+            def match(v) -> str | None:
+                if pd.isna(v):
+                    return None
+                key = normalize_vendor(v)
+                if key in cache:
+                    return cache[key]
+                hit = None
+                for original, norm in watch:
+                    if key == norm or re.search(rf"\b{re.escape(norm)}\b", key) or \
+                            difflib.SequenceMatcher(None, key, norm).ratio() >= 0.88:
+                        hit = original
+                        break
+                cache[key] = hit
+                return hit
 
-        return anomalies
+            hits = df["vendor"].map(match)
+            for _, row in df[hits.notna()].iterrows():
+                listed = hits[row.name]
+                out.append(_anomaly(
+                    "Fournisseur à risque", "critical", 0.9,
+                    f"Paiement à « {row['vendor']} » (liste de surveillance : {listed})",
+                    [int(row["_row"])], reference=_ref(row),
+                    summary="Paiement vers un fournisseur figurant sur la liste de surveillance.",
+                    reason=f"Le nom « {row['vendor']} » correspond à « {listed} ».",
+                    red_flags=["Fournisseur sous surveillance"],
+                    suggested_action="Suspendre le paiement et vérifier l'identité et l'agrément du fournisseur.",
+                ))
 
-    # ------------------------------------------------------------------
-    # MOTEUR 2 : MOTEUR STATISTIQUE (outliers par écart-type / z-score)
-    # Approche "baseline personnelle" : chaque montant comparé à sa propre série.
-    # ------------------------------------------------------------------
-    @staticmethod
-    def _statistical_engine(df: pd.DataFrame) -> list:
-        anomalies = []
-        if 'amount' not in df.columns:
-            return anomalies
+        # R5 : écritures négatives
+        if has_amount:
+            for _, row in df[amounts < 0].iterrows():
+                out.append(_anomaly(
+                    "Transaction négative", "low", 0.4,
+                    f"Écriture négative de {_fmt(row['amount'], cur)}", [int(row["_row"])], reference=_ref(row),
+                    summary="Un avoir ou une annulation doit être justifié.",
+                    reason="Le montant est négatif.",
+                    red_flags=["Avoir à justifier"],
+                    suggested_action="Rapprocher l'écriture de l'avoir ou de la pièce d'annulation.",
+                ))
 
-        amount = df['amount'].astype(float)
-        if amount.empty or amount.nunique() < 5:
-            return anomalies
-
-        mean = amount.mean()
-        std = amount.std()
-        if std == 0 or np.isnan(std) or mean == 0:
-            return anomalies
-
-        # z-score : (x - moyenne) / écart-type. |z| >= 3 => hors norme
-        zscores = ((amount - mean) / std).abs()
-        outliers = df[zscores >= 3]
-
-        for _, row in outliers.iterrows():
-            z = zscores.loc[row.name]
-            anomalies.append({
-                "type": "Écart statistique",
-                "severity": "high",
-                "confidence": min(0.95, 0.55 + z * 0.08),
-                "description": f"Montant hors norme : {_fmt_amount(row['amount'])} CDF (écart-type {z:.1f})",
-                "reference": _safe_dict(row),
-                "summary": "Le montant s'écarte fortement de la moyenne des autres transactions.",
-                "reason": f"Montant de {_fmt_amount(row['amount'])} CDF pour un écart-type de {z:.1f} (seuil ≥ 3).",
-                "red_flags": ["Valeur aberrante", "Écart > 3σ"],
-                "suggested_action": "Justifier le montant anormal ou vérifier une erreur de saisie/fraude.",
-            })
-
-        return anomalies
+        # R6 : montant juste sous le seuil d'approbation (90 % – 100 %)
+        if has_amount and s.approval_threshold > 0:
+            mask = (amounts >= 0.9 * s.approval_threshold) & (amounts < s.approval_threshold)
+            for _, row in df[mask].iterrows():
+                out.append(_anomaly(
+                    "Juste sous le seuil d'approbation", "medium", 0.45,
+                    f"{_fmt(row['amount'], cur)}, juste sous le seuil de {_fmt(s.approval_threshold, cur)}",
+                    [int(row["_row"])], reference=_ref(row),
+                    summary="Un montant placé juste sous le seuil peut viser à éviter une validation.",
+                    reason="Montant entre 90 % et 100 % du seuil d'approbation.",
+                    red_flags=["Contournement possible du seuil"],
+                    suggested_action="Vérifier l'existence d'autres paiements liés au même achat.",
+                ))
+        return out
 
     # ------------------------------------------------------------------
-    # MOTEUR 3 (léger) : détection de schémas "fractionnement de seuil"
-    # Plusieurs petits montants juste sous un seuil (ex: 5000 CDF).
+    # MOTEUR 2 : STATISTIQUE ROBUSTE
     # ------------------------------------------------------------------
     @staticmethod
-    def _splitting_engine(df: pd.DataFrame) -> list:
-        anomalies = []
-        if 'amount' not in df.columns or 'vendor' not in df.columns:
-            return anomalies
-
-        threshold = 5000
-        # groupé par fournisseur ET par date : plusieurs lignes juste sous le seuil
-        df = df.copy()
-        df['near'] = (df['amount'] > 0) & (df['amount'] <= threshold) & (df['amount'] >= threshold * 0.6)
-        if 'date' in df.columns:
-            grouped = df[df['near']].groupby(['vendor', 'date'], dropna=False)
-        else:
-            grouped = df[df['near']].groupby('vendor', dropna=False)
-
-        for (vendor, *_), g in grouped:
-            if len(g) >= 3:
-                total = g['amount'].sum()
-                if total >= threshold * 2:
-                    anomalies.append({
-                        "type": "Fractionnement de seuil",
-                        "severity": "high",
-                        "confidence": 0.75,
-                        "description": f"{len(g)} paiements à {vendor} cumulés à {_fmt_amount(total)} CDF",
-                        "reference": {"vendor": vendor, "count": int(len(g)), "total": float(total)},
-                        "summary": "Plusieurs paiements juste sous le seuil pourraient contourner une validation.",
-                        "reason": f"{len(g)} montants proches du seuil (≤ {threshold} CDF) culminent à {_fmt_amount(total)} CDF pour {vendor}.",
-                        "red_flags": ["Contournement de seuil", "Éclatement de facture"],
-                        "suggested_action": "Consolider ces paiements et vérifier la validation d'approbation globale.",
-                    })
-
-        return anomalies
+    def _statistical_engine(df: pd.DataFrame, s: AuditSettings) -> list[dict]:
+        """z-score robuste sur log10(montant) : la médiane et le MAD ne sont pas
+        « tirés » par la valeur aberrante, contrairement à moyenne / écart-type."""
+        if "amount" not in df.columns:
+            return []
+        pos = df[df["amount"] > 0]
+        if len(pos) < s.min_rows_for_stats or pos["amount"].nunique() < 5:
+            return []
+        logs = np.log10(pos["amount"].astype(float))
+        med = logs.median()
+        mad = (logs - med).abs().median()
+        if mad == 0 or np.isnan(mad):
+            mad = (logs - med).abs().mean() or 0
+        if mad == 0:
+            return []
+        z = 0.6745 * (logs - med) / mad
+        out = []
+        for idx in z[z >= s.robust_z_threshold].index:
+            row = df.loc[idx]
+            zi = float(z[idx])
+            out.append(_anomaly(
+                "Écart statistique", "critical" if zi >= 3 * s.robust_z_threshold else "high",
+                min(0.95, 0.55 + 0.04 * zi),
+                f"Montant hors norme : {_fmt(row['amount'], s.currency)} (indice d'écart {zi:.1f})",
+                [int(row["_row"])], source="stats", reference=_ref(row),
+                summary="Ce montant est très supérieur aux montants habituels du fichier.",
+                reason=f"Écart robuste de {zi:.1f} (seuil {s.robust_z_threshold}), médiane "
+                       f"{_fmt(10 ** med, s.currency)}.",
+                red_flags=["Valeur aberrante"],
+                suggested_action="Justifier le montant ou vérifier une erreur de saisie (zéros en trop).",
+            ))
+        return out
 
     # ------------------------------------------------------------------
-    # ORCHESTREUR / DECISION ENGINE : fusionne les moteurs
+    # MOTEUR 3 : FRACTIONNEMENT
     # ------------------------------------------------------------------
     @staticmethod
-    def detect_anomalies(df: pd.DataFrame) -> list:
-        anomalies = []
-        if df.empty:
-            return anomalies
+    def _splitting_engine(df: pd.DataFrame, s: AuditSettings) -> list[dict]:
+        if not {"amount", "vendor"}.issubset(df.columns) or s.approval_threshold <= 0:
+            return []
+        t = s.approval_threshold
+        near = df[(df["amount"] >= 0.6 * t) & (df["amount"] < t) & df["vendor"].notna()].copy()
+        if near.empty:
+            return []
+        out = []
+        near["_vkey"] = near["vendor"].map(normalize_vendor)
+        has_dates = "date" in near.columns and near["date"].notna().any()
+        for _, g in near.groupby("_vkey"):
+            if len(g) < 3:
+                continue
+            if has_dates:
+                g = g.dropna(subset=["date"]).sort_values("date")
+                window = pd.Timedelta(days=s.split_window_days)
+                best = None
+                dates = g["date"].tolist()
+                j = 0
+                for i in range(len(g)):
+                    while dates[i] - dates[j] > window:
+                        j += 1
+                    if i - j + 1 >= 3 and (best is None or i - j + 1 > best[1] - best[0]):
+                        best = (j, i + 1)
+                if not best:
+                    continue
+                cluster = g.iloc[best[0]:best[1]]
+            else:
+                cluster = g
+            total = cluster["amount"].sum()
+            if total < t:
+                continue
+            vendor = cluster.iloc[0]["vendor"]
+            out.append(_anomaly(
+                "Fractionnement de seuil", "high", 0.75,
+                f"{len(cluster)} paiements à {vendor} totalisant {_fmt(total, s.currency)}"
+                + (f" en {s.split_window_days} jours" if has_dates else ""),
+                _rows(cluster),
+                reference={"vendor": vendor, "count": int(len(cluster)), "total": float(total)},
+                summary="Plusieurs paiements sous le seuil d'approbation dépassent ensemble ce seuil.",
+                reason=f"Chaque paiement est entre 60 % et 100 % du seuil de {_fmt(t, s.currency)}.",
+                red_flags=["Éclatement de facture", "Contournement de seuil"],
+                suggested_action="Regrouper ces paiements et vérifier qu'ils ont reçu l'approbation requise.",
+            ))
+        return out
 
-        missing = RulesEngine._validate_columns(df)
-        if missing:
-            anomalies.append({
-                "type": "Qualité des données",
-                "severity": "critical",
-                "confidence": 1.0,
-                "description": f"Colonnes manquantes : {', '.join(missing)}. Analyse partielle.",
-                "reference": {},
-                "summary": "Le fichier ne contient pas toutes les colonnes attendues.",
-                "reason": f"Colonnes manquantes : {', '.join(missing)}.",
-                "red_flags": ["Données incomplètes"],
-                "suggested_action": "Fournir un fichier complet avec les colonnes montant, date, fournisseur.",
-            })
-
-        # Lancer les trois moteurs
-        rule_anoms = RulesEngine._rule_engine(df)
-        stat_anoms = RulesEngine._statistical_engine(df)
-        split_anoms = RulesEngine._splitting_engine(df)
-
-        anomalies.extend(rule_anoms)
-        anomalies.extend(stat_anoms)
-        anomalies.extend(split_anoms)
-
-        # Tri par sévérité (critical -> low)
-        anomalies.sort(key=lambda x: SEVERITY_ORDER.get(x.get('severity'), 4))
-        return anomalies
-
+    # ------------------------------------------------------------------
     @staticmethod
-    def calculate_risk_score(anomalies: list, total_rows: int) -> float:
-        if total_rows == 0:
-            return 0.0
-
-        weights = {"critical": 10, "high": 5, "medium": 2, "low": 1}
-        # On pondère aussi par la confiance du moteur
-        total_score = sum(
-            weights.get(a['severity'], 1) * a.get('confidence', 1.0)
-            for a in anomalies
+    def detect_anomalies(df: pd.DataFrame, settings: AuditSettings | None = None) -> list[dict]:
+        s = settings or AuditSettings()
+        if df is None or df.empty:
+            return []
+        if "_row" not in df.columns:
+            df = df.copy()
+            df["_row"] = np.arange(2, len(df) + 2)
+        anomalies = (
+            RulesEngine._rule_engine(df, s)
+            + RulesEngine._statistical_engine(df, s)
+            + RulesEngine._splitting_engine(df, s)
         )
+        anomalies.sort(key=lambda a: (SEVERITY_ORDER.get(a.get("severity"), 4), -a.get("confidence", 0)))
+        return anomalies
 
-        raw_score = (total_score / max(1, total_rows)) * 100
-        return min(100, round(raw_score, 2))
+    @staticmethod
+    def calculate_risk_score(anomalies: list[dict], total_rows: int) -> float:
+        """Score de 0 à 100.
+
+        - le plancher dépend de l'anomalie la plus grave (une fraude critique ne peut
+          pas être « diluée » par un gros fichier) ;
+        - s'y ajoute jusqu'à 40 points selon la proportion de lignes concernées.
+        Les problèmes de qualité des données ne comptent pas dans ce score.
+        """
+        if total_rows <= 0 or not anomalies:
+            return 0.0
+        floor = max(SEVERITY_FLOOR.get(a.get("severity"), 0) * float(a.get("confidence", 0.5)) for a in anomalies)
+        rows = set()
+        weight = 0.0
+        for a in anomalies:
+            rows.update(a.get("rows") or [])
+            weight += {"critical": 1.0, "high": 0.6, "medium": 0.3, "low": 0.1}.get(a.get("severity"), 0.1) \
+                * float(a.get("confidence", 0.5))
+        ratio = len(rows) / total_rows if rows else min(1.0, weight / total_rows)
+        density = 40 * (1 - math.exp(-6 * ratio)) * min(1.0, weight)
+        return round(min(100.0, floor + density), 1)

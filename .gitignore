@@ -25,3 +25,18 @@ Frontend/dist/
 # OS
 .DS_Store
 Thumbs.db
+
+# Données clients et secrets : ne JAMAIS versionner
+*.db
+*.sqlite
+*.sqlite3
+Backend/data/
+Backend/reports/
+Backend/uploads/
+*.pdf
+.env.*
+!.env.example
+*.pem
+*.key
+.pytest_cache/
+.ruff_cache/

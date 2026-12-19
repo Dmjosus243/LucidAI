@@ -1,138 +1,86 @@
-from fastapi import APIRouter, HTTPException, Depends, Request
-from sqlalchemy.orm import Session
 import uuid
-import asyncio
-import logging
-import datetime
 
-from database import get_db, Analysis
-from storage import temp_storage, analysis_storage
-from agents.orchestrator import orchestrator
-from api.dependencies import get_current_user
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from sqlalchemy.orm import Session
+
 from api.audit import log_action
-from database import Profile
-
-logger = logging.getLogger(__name__)
+from api.dependencies import client_ip, get_analysis_for_user, get_current_user
+from api.ratelimit import limiter
+from database import Analysis, Profile, Upload, get_db
+from services.analysis_service import run_analysis
 
 router = APIRouter()
 
+MAX_CONCURRENT_ANALYSES_PER_USER = 2
+
+
 @router.post("/analyze/{file_id}")
-async def start_analysis(
-    file_id: str,
-    request: Request = None,
-    db: Session = Depends(get_db),
-    user: Profile = Depends(get_current_user),
+@limiter.limit("30/hour")
+def start_analysis(
+    file_id: str, request: Request, background: BackgroundTasks,
+    db: Session = Depends(get_db), user: Profile = Depends(get_current_user),
 ):
-    if file_id not in temp_storage:
+    try:
+        upload = db.get(Upload, uuid.UUID(file_id))
+    except ValueError:
+        upload = None
+    # Le fichier doit appartenir à l'utilisateur (sinon : 404, on ne révèle rien)
+    if not upload or upload.user_id != user.id or upload.consumed:
         raise HTTPException(404, "Fichier non trouvé ou expiré")
-    
-    data = temp_storage[file_id]
-    analysis_id = str(uuid.uuid4())
-    
-    db_analysis = Analysis(
-        id=analysis_id,
-        user_id=user.id,
-        organization_id=user.organization_id,
-        file_id=file_id,
-        filename=data["filename"],
-        status="processing"
+
+    running = db.query(Analysis).filter(
+        Analysis.user_id == user.id, Analysis.status.in_(("pending", "processing"))
+    ).count()
+    if running >= MAX_CONCURRENT_ANALYSES_PER_USER:
+        raise HTTPException(429, "Des analyses sont déjà en cours. Patientez avant d'en lancer une autre.")
+
+    analysis = Analysis(
+        id=uuid.uuid4(), user_id=user.id, organization_id=user.organization_id,
+        file_id=str(upload.id), filename=upload.filename, file_sha256=upload.sha256,
+        status="processing",
     )
-    db.add(db_analysis)
+    upload.consumed = True  # un fichier = une analyse
+    db.add(analysis)
     db.commit()
 
-    log_action(
-        db, str(user.id), "analysis.start",
-        {"filename": data["filename"], "analysis_id": analysis_id},
-        request.client.host if request and request.client else None,
-    )
-    
-    try:
-        result = await asyncio.to_thread(orchestrator.run, data["df"], data["filename"])
-        
-        db_analysis.status = "done"
-        db_analysis.risk_score = result.get("risk_score", 0.0)
-        db_analysis.anomalies = result.get("anomalies", [])
-        db_analysis.report_path = result.get("report_path", "")
-        db_analysis.completed_at = datetime.datetime.utcnow()
-        db.commit()
-        
-        analysis_storage[analysis_id] = {
-            "status": "done",
-            "result": result,
-            "filename": data["filename"]
-        }
-        
-        del temp_storage[file_id]
-        
-        return {"analysis_id": analysis_id, "status": "processing"}
-        
-    except Exception as e:
-        db_analysis.status = "error"
-        db.commit()
-        logger.error("Erreur d'analyse pour %s : %s", file_id, e)
-        raise HTTPException(500, f"Erreur d'analyse: {str(e)}")
+    log_action(db, user.id, "analysis.start",
+               {"filename": upload.filename, "analysis_id": str(analysis.id)},
+               client_ip(request), user.organization_id)
+
+    background.add_task(run_analysis, str(analysis.id))
+    return {"analysis_id": str(analysis.id), "status": "processing"}
+
 
 @router.get("/results/{analysis_id}")
-async def get_results(
-    analysis_id: str,
-    db: Session = Depends(get_db),
-    user: Profile = Depends(get_current_user),
-):
-    if analysis_id in analysis_storage:
-        data = analysis_storage[analysis_id]
-        if data["status"] == "done":
-            result = data["result"]
-            return {
-                "status": "done",
-                "risk_score": result.get("risk_score", 0),
-                "anomalies": result.get("anomalies", []),
-                "report_path": result.get("report_path", ""),
-                "filename": data.get("filename", "")
-            }
-        else:
-            return {"status": "pending"}
-    
-    db_analysis = db.query(Analysis).filter(
-        Analysis.id == analysis_id,
-        Analysis.user_id == user.id
-    ).first()
-    if not db_analysis:
-        raise HTTPException(404, "Analyse non trouvée")
-    
-    if db_analysis.status == "done":
+def get_results(analysis_id: str, db: Session = Depends(get_db), user: Profile = Depends(get_current_user)):
+    a = get_analysis_for_user(db, analysis_id, user)
+    if a.status == "done":
         return {
             "status": "done",
-            "risk_score": db_analysis.risk_score,
-            "anomalies": db_analysis.anomalies,
-            "report_path": db_analysis.report_path,
-            "filename": db_analysis.filename
+            "risk_score": a.risk_score,
+            "anomalies": a.anomalies or [],
+            "data_quality": a.data_quality or [],
+            "llm_status": a.llm_status,
+            "engine_version": a.engine_version,
+            "filename": a.filename,
         }
-    elif db_analysis.status == "processing":
-        return {"status": "pending"}
-    else:
-        return {"status": db_analysis.status, "error": "Une erreur est survenue"}
+    if a.status == "error":
+        return {"status": "error", "error": a.error_message or "Une erreur est survenue"}
+    return {"status": "pending"}
+
 
 @router.get("/history")
-async def get_history(
-    db: Session = Depends(get_db),
-    user: Profile = Depends(get_current_user),
-    skip: int = 0,
-    limit: int = 20,
+def get_history(
+    db: Session = Depends(get_db), user: Profile = Depends(get_current_user),
+    skip: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100),
 ):
     analyses = (
-        db.query(Analysis)
-        .filter(Analysis.user_id == user.id)
-        .order_by(Analysis.created_at.desc())
-        .offset(skip)
-        .limit(limit)
-        .all()
+        db.query(Analysis).filter(Analysis.user_id == user.id)
+        .order_by(Analysis.created_at.desc()).offset(skip).limit(limit).all()
     )
     return [
         {
-            "id": str(a.id),
-            "filename": a.filename,
-            "status": a.status,
-            "risk_score": a.risk_score,
+            "id": str(a.id), "filename": a.filename, "status": a.status, "risk_score": a.risk_score,
             "created_at": a.created_at.isoformat() if a.created_at else None,
         }
         for a in analyses

@@ -1,39 +1,40 @@
+"""Pipeline d'audit : règles -> revue IA -> score -> rapport PDF."""
 import pandas as pd
-from langgraph.graph import StateGraph, END
-from agents.regulatory_scout import scout_node
-from agents.gap_analyst import gap_node
-from agents.risk_sentinel import sentinel_node
+from langgraph.graph import END, StateGraph
+
+from agents.ai_reviewer import review_node
 from agents.evidence_officer import officer_node
+from agents.risk_sentinel import score_node, sentinel_node
+
 
 class AuditOrchestrator:
     def __init__(self):
-        self.workflow = StateGraph(dict)
-        self._build_graph()
+        workflow = StateGraph(dict)
+        workflow.add_node("sentinel", sentinel_node)
+        workflow.add_node("ai_review", review_node)
+        workflow.add_node("score", score_node)
+        workflow.add_node("officer", officer_node)
+        workflow.set_entry_point("sentinel")
+        workflow.add_edge("sentinel", "ai_review")
+        workflow.add_edge("ai_review", "score")
+        workflow.add_edge("score", "officer")
+        workflow.add_edge("officer", END)
+        self.app = workflow.compile()
 
-    def _build_graph(self):
-        self.workflow.add_node("scout", scout_node)
-        self.workflow.add_node("gap", gap_node)
-        self.workflow.add_node("sentinel", sentinel_node)
-        self.workflow.add_node("officer", officer_node)
-        
-        self.workflow.set_entry_point("scout")
-        self.workflow.add_edge("scout", "gap")
-        self.workflow.add_edge("gap", "sentinel")
-        self.workflow.add_edge("sentinel", "officer")
-        self.workflow.add_edge("officer", END)
-        
-        self.app = self.workflow.compile()
-
-    def run(self, df: pd.DataFrame, filename: str):
-        initial_state = {
+    def run(self, df: pd.DataFrame, filename: str, *, analysis_id: str, report_path: str,
+            data_quality: list | None = None, settings=None, file_sha256: str = "") -> dict:
+        return self.app.invoke({
             "df": df,
             "filename": filename,
-            "rules": "",
+            "analysis_id": analysis_id,
+            "report_path": report_path,
+            "file_sha256": file_sha256,
+            "settings": settings,
+            "data_quality": data_quality or [],
             "anomalies": [],
             "risk_score": 0.0,
-            "report_path": ""
-        }
-        final_state = self.app.invoke(initial_state)
-        return final_state
+            "llm_status": "",
+        })
+
 
 orchestrator = AuditOrchestrator()

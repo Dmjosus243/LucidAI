@@ -1,22 +1,25 @@
-import smtplib
 import logging
-from email.mime.text import MIMEText
+import smtplib
 from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 
 from config import config
 
 logger = logging.getLogger(__name__)
 
+
 def send_email(to: str, subject: str, html_body: str, text_body: str = "") -> bool:
-    """
-    Envoie un email via SMTP si configuré.
-    En développement sans SMTP configuré, l'email est affiché dans le terminal
-    (permet de récupérer l'OTP sans serveur de mail).
+    """Envoie un email via SMTP.
+
+    Sans SMTP configuré, le contenu n'est affiché dans le terminal QU'EN
+    DÉVELOPPEMENT. En production, rien n'est affiché (un code de réinitialisation
+    ne doit jamais finir dans les logs de l'hébergeur).
     """
     if not config.SMTP_HOST or not config.SMTP_USER:
-        print(f"\n[MAIL][DEV] À {to} - Sujet: {subject}", flush=True)
-        print(f"[MAIL][DEV] {text_body or html_body}", flush=True)
-        print("[MAIL][DEV] SMTP non configuré : récupérez l'OTP ici ou configurez SMTP_HOST/SMTP_USER dans le .env\n", flush=True)
+        if config.IS_DEV:
+            print(f"\n[MAIL][DEV] À {to} - Sujet: {subject}\n[MAIL][DEV] {text_body or html_body}\n", flush=True)
+        else:
+            logger.error("[MAIL] SMTP non configuré : email '%s' non envoyé", subject)
         return False
 
     try:
@@ -35,5 +38,5 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = "") -> bo
             server.sendmail(msg["From"], [to], msg.as_string())
         return True
     except Exception as e:
-        logger.error("[MAIL] Échec de l'envoi à %s : %s", to, e)
+        logger.error("[MAIL] Échec de l'envoi : %s", type(e).__name__)
         return False

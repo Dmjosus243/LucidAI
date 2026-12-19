@@ -1,90 +1,99 @@
-from fpdf import FPDF
-import os
+"""Génération du rapport PDF (un fichier par analyse, nommé par son identifiant)."""
 import datetime
+import os
+from pathlib import Path
+
+from fpdf import FPDF
+
+from engine.rules_engine import ENGINE_VERSION
+
+MAX_ANOMALIES_IN_PDF = 500
 
 _FONT_CANDIDATES = [
-    ("Arial", "B", r"C:\Windows\Fonts\arialbd.ttf"),
-    ("Arial", "", r"C:\Windows\Fonts\arial.ttf"),
-    ("DejaVuSans", "", r"C:\Windows\Fonts\DejaVuSans.ttf"),
-    ("DejaVuSans-Bold", "", r"C:\Windows\Fonts\DejaVuSans-Bold.ttf"),
+    ("Body", "", [r"C:\Windows\Fonts\arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]),
+    ("Body", "B", [r"C:\Windows\Fonts\arialbd.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]),
+    ("Body", "I", [r"C:\Windows\Fonts\ariali.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf"]),
 ]
 
 
-def _clean(text: str) -> str:
-    """Rend le texte sûr pour la police helvetica (core font, cp1252)."""
-    text = (text or "").replace("€", "EUR")
-    return text.encode("cp1252", "replace").decode("cp1252")
-
-
-def _setup_fonts(pdf: FPDF) -> str:
-    """Embarque une vraie police TTF si disponible, sinon repli helvetica."""
-    for family, style, path in _FONT_CANDIDATES:
-        try:
+def _setup_fonts(pdf: FPDF) -> tuple[str, bool]:
+    loaded = set()
+    for family, style, paths in _FONT_CANDIDATES:
+        for path in paths:
             if os.path.exists(path):
-                pdf.add_font(family, style, path)
-        except Exception:
-            continue
-    if "Arial" in pdf.fonts:
-        return "Arial"
-    return "helvetica"
+                try:
+                    pdf.add_font(family, style, path)
+                    loaded.add(style)
+                    break
+                except Exception:  # noqa: S112 - police illisible : on essaie la suivante
+                    continue
+    if {"", "B", "I"} <= loaded:
+        return "Body", True
+    return "helvetica", False
 
 
-def _multi_line(pdf: FPDF, family: str, text: str) -> None:
-    """Écrit une ligne en réinitialisant X pour éviter le bug fpdf2
-    (multi_cell laisse X en fin de ligne => largeur nulle au tour suivant)."""
-    pdf.set_x(pdf.l_margin)
-    try:
-        pdf.multi_cell(0, 6, _clean(text), align="L")
-    except Exception:
-        pdf.set_x(pdf.l_margin)
-        pdf.multi_cell(0, 6, _clean(text).replace(" ", "_"), align="L")
-
-
-def officer_node(state: dict):
-    anomalies = state.get('anomalies', [])
-    risk_score = state.get('risk_score', 0)
-    filename = state.get('filename', 'report')
+def officer_node(state: dict) -> dict:
+    anomalies = state.get("anomalies", [])
+    quality = state.get("data_quality", [])
+    report_path = Path(state["report_path"])
+    report_path.parent.mkdir(parents=True, exist_ok=True)
 
     pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=18)
     pdf.add_page()
-    family = _setup_fonts(pdf)
+    family, unicode_ok = _setup_fonts(pdf)
 
-    # En-tête
-    pdf.set_font(family, "B", 16)
-    pdf.cell(0, 10, "LucidAI - Audit Report", 0, 1)
-    pdf.set_font(family, "I", 10)
-    pdf.cell(0, 10, f"Generated: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}", 0, 1)
-    pdf.cell(0, 10, f"Source: {_clean(filename)}", 0, 1)
-    pdf.ln(10)
+    def clean(text) -> str:
+        text = str(text if text is not None else "")
+        if unicode_ok:
+            return text
+        return text.replace("€", "EUR").replace("—", "-").replace("’", "'") \
+            .encode("cp1252", "replace").decode("cp1252")
 
-    # Score de risque
-    pdf.set_font(family, "B", 14)
-    pdf.cell(0, 10, f"Risk Score: {risk_score} / 100", 0, 1)
-    pdf.ln(5)
+    def line(text, size=10, style="", h=6):
+        pdf.set_font(family, style, size)
+        pdf.set_x(pdf.l_margin)
+        pdf.multi_cell(0, h, clean(text), new_x="LMARGIN", new_y="NEXT")
 
-    # Liste des anomalies
-    pdf.set_font(family, "B", 12)
-    pdf.cell(0, 10, f"Total Anomalies Detected: {len(anomalies)}", 0, 1)
-    pdf.ln(5)
+    line("LucidAI - Rapport d'audit", 16, "B", 10)
+    line(f"Généré le {datetime.datetime.now().strftime('%d/%m/%Y %H:%M')}", 9, "I")
+    line(f"Fichier source : {state.get('filename', '')}", 9)
+    if state.get("file_sha256"):
+        line(f"Empreinte SHA-256 du fichier : {state['file_sha256']}", 7)
+    line(f"Identifiant d'analyse : {state.get('analysis_id', '')}", 7)
+    line(f"Version du moteur : {ENGINE_VERSION} - Revue IA : {state.get('llm_status') or 'n/a'}", 7)
+    pdf.ln(4)
 
-    pdf.set_font(family, "", 10)
-    for idx, anom in enumerate(anomalies[:20]):  # Max 20 pour le rapport
-        sev = str(anom.get('severity', 'unknown')).upper()
-        desc = str(anom.get('description', 'No description'))
-        _multi_line(pdf, family, f"{idx+1}. [{sev}] {desc}")
+    line(f"Score de risque : {state.get('risk_score', 0)} / 100", 14, "B", 8)
+    line(f"Lignes analysées : {len(state['df'])} - Anomalies : {len(anomalies)}", 11)
+    pdf.ln(3)
 
-    if len(anomalies) > 20:
-        pdf.cell(0, 10, f"... and {len(anomalies)-20} more anomalies.", 0, 1)
+    if quality:
+        line("Qualité des données", 12, "B", 8)
+        for q in quality:
+            rows = q.get("rows") or []
+            suffix = f" (lignes {', '.join(map(str, rows[:15]))}{'...' if len(rows) > 15 else ''})" if rows else ""
+            line(f"- [{str(q.get('severity', '')).upper()}] {q.get('description', '')}{suffix}", 9)
+        pdf.ln(3)
 
-    # Footer
-    pdf.set_y(-30)
-    pdf.set_font(family, "I", 8)
-    pdf.cell(0, 10, "This report is generated by LucidAI. For review only.", 0, 0, 'C')
+    line("Anomalies détectées", 12, "B", 8)
+    if not anomalies:
+        line("Aucune anomalie détectée par les contrôles configurés.", 10)
+    for idx, a in enumerate(anomalies[:MAX_ANOMALIES_IN_PDF], start=1):
+        rows = a.get("rows") or []
+        rows_txt = f" - lignes {', '.join(map(str, rows[:20]))}{'...' if len(rows) > 20 else ''}" if rows else ""
+        line(f"{idx}. [{str(a.get('severity', '')).upper()}] {a.get('type', '')}{rows_txt}", 9, "B")
+        line(a.get("description", ""), 9)
+        if a.get("suggested_action"):
+            line(f"Action : {a['suggested_action']}", 8, "I")
+        pdf.ln(1)
+    if len(anomalies) > MAX_ANOMALIES_IN_PDF:
+        line(f"... {len(anomalies) - MAX_ANOMALIES_IN_PDF} autres anomalies (voir l'application).", 9, "I")
 
-    # Sauvegarde
-    os.makedirs("reports", exist_ok=True)
-    report_path = f"reports/audit_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
-    pdf.output(report_path)
+    pdf.ln(4)
+    line("Ce rapport est une aide à l'audit : chaque anomalie doit être confirmée par "
+         "l'auditeur à partir des pièces justificatives.", 8, "I")
 
-    state['report_path'] = report_path
+    pdf.output(str(report_path))
+    state["report_path"] = str(report_path)
     return state

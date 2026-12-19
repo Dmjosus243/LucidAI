@@ -8,8 +8,16 @@ const CloudArrowUpIcon = ({ className }: { className?: string }) => (
 
 export const UploadZone = ({ onUpload, isLoading }: { onUpload: (file: File) => void; isLoading: boolean }) => {
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
-    accept: { "text/csv": [".csv"], "application/vnd.ms-excel": [".xlsx", ".xls"] },
-    onDrop: (files) => !isLoading && onUpload(files[0]),
+    accept: {
+      "text/csv": [".csv"],
+      "application/vnd.ms-excel": [".xls", ".csv"],
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
+    },
+    maxFiles: 1,
+    maxSize: 15 * 1024 * 1024,
+    onDrop: (files) => {
+      if (!isLoading && files[0]) onUpload(files[0]);
+    },
     disabled: isLoading,
   });
 
@@ -32,7 +40,7 @@ export const UploadZone = ({ onUpload, isLoading }: { onUpload: (file: File) => 
         {isDragActive ? "Relâchez pour analyser" : "Déposez votre fichier financier"}
       </p>
       <p className="text-gray-400 text-sm mt-2">ou cliquez pour parcourir — CSV, XLSX, XLS</p>
-      <p className="text-gray-600 text-xs mt-3">Vos données sont analysées par nos agents IA</p>
+      <p className="text-gray-600 text-xs mt-3">15 Mo maximum. Un échantillon pseudonymisé (fournisseurs codés) peut être soumis à notre IA ; le fichier est supprimé après l'analyse.</p>
       {isLoading && (
         <div className="mt-5 inline-flex items-center gap-2 text-cyan-400 text-sm">
           <svg className="w-4 h-4 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">

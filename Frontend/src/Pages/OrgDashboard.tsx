@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Layout } from "../Components/Layout";
 import { getOrganization, getOrgAnalyses } from "../Services/api";
 import type { OrganizationInfo, OrgAnalysis } from "../Services/api";
@@ -13,6 +13,16 @@ export const OrgDashboard = () => {
   const [analyses, setAnalyses] = useState<OrgAnalysis[]>([]);
   const [error, setError] = useState("");
   const [tier, setTier] = useState("free");
+  const [searchParams] = useSearchParams();
+  const paymentResult = searchParams.get("paiement");
+  const PAYMENT_MESSAGES: Record<string, { text: string; cls: string }> = {
+    succes: { text: "Paiement confirmé : votre abonnement est actif.", cls: "text-green-400 bg-success/10 border-success/25" },
+    en_attente: {
+      text: "Paiement reçu, en cours de vérification. Votre abonnement sera activé dès confirmation.",
+      cls: "text-yellow-300 bg-yellow-400/10 border-yellow-400/25",
+    },
+    echec: { text: "Le paiement n'a pas abouti. Aucun montant n'a été activé.", cls: "text-danger bg-danger/10 border-danger/25" },
+  };
 
   useEffect(() => {
     getOrganization()
@@ -38,6 +48,11 @@ export const OrgDashboard = () => {
     <Layout>
       <div className="mb-8">
         <h1 className="page-title">Mon organisation</h1>
+        {paymentResult && PAYMENT_MESSAGES[paymentResult] && (
+          <div className={`mt-4 border rounded-xl p-4 text-sm ${PAYMENT_MESSAGES[paymentResult].cls}`}>
+            {PAYMENT_MESSAGES[paymentResult].text}
+          </div>
+        )}
         <p className="text-gray-500 text-sm mt-1">Informations et activité de votre organisation</p>
       </div>
 

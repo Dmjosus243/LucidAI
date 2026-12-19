@@ -4,11 +4,12 @@ export const ReportGenerator = ({ analysisId }: { analysisId: string }) => {
   const handleDownload = async () => {
     try {
       const res = await downloadReport(analysisId);
-      const url = URL.createObjectURL(new Blob([res.data]));
+      const url = URL.createObjectURL(new Blob([res.data], { type: "application/pdf" }));
       const link = document.createElement("a");
       link.href = url;
       link.download = `lucidai_audit_${analysisId}.pdf`;
       link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (e) {
       alert("Erreur lors du téléchargement du rapport.");
     }
