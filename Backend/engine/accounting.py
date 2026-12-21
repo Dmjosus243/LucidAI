@@ -1,358 +1,344 @@
-"""
-Moteur comptable LucidAI
-Lit les écritures de journal_entries (lignes en JSON) et génère :
-- Grand livre (par compte)
-- Balance générale
-- Journal chronologique
-- Compte de résultat (simplifié)
-- Bilan (simplifié)
-"""
+"""Moteur comptable LucidAI (SYSCOHADA révisé).
 
-import json
-from datetime import datetime
-from typing import Optional
+Grand livre, balance, journal, compte de résultat, bilan et contrôle des virements
+internes (compte 585), calculés en Decimal à partir des écritures de l'organisation.
+
+Règles :
+  - seules les écritures « validated » entrent dans les états ; une balance
+    « provisoire » (paramètre explicite) ajoute les écritures « pending » ;
+    les écritures « rejected » n'entrent jamais ;
+  - une écriture dont les lignes ne respectent pas le format unique est exclue et
+    listée dans « ecritures_ignorees » (à migrer, voir scripts/migrer_lignes_ecritures.py) ;
+  - résultat = classes 6 et 7 + classes 81 à 89 (HAO, participation, impôts) ;
+    il est reporté au passif (compte 13) dans le bilan ;
+  - un compte de trésorerie (classe 5) créditeur figure en trésorerie-passif.
+"""
+from datetime import date, datetime
+from decimal import Decimal
+
 from sqlalchemy.orm import Session
 
 from database import JournalEntry
+from engine.ecritures import STATUTS_DEFINITIFS, STATUTS_PROVISOIRES, ZERO, lignes_stockees
+from services.plan_comptable import intitules
+
+COMPTE_VIREMENTS = "585"
+CHARGES_HAO = ("81", "83", "85", "87", "89")
+PRODUITS_HAO = ("82", "84", "86", "88")
 
 
-# ============================================================
-# FONCTIONS UTILITAIRES
-# ============================================================
+def _f(d: Decimal) -> float:
+    return float(d)
 
-def parse_date(date_str) -> Optional[datetime]:
-    """Parse une date stockée en varchar (plusieurs formats possibles)."""
-    if not date_str:
+
+def parse_date(value) -> date | None:
+    if not value:
         return None
-    if isinstance(date_str, datetime):
-        return date_str
-
-    formats = ["%Y-%m-%d", "%d/%m/%Y", "%Y/%m/%d", "%d-%m-%Y", "%Y%m%d"]
-    for fmt in formats:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%Y/%m/%d", "%d-%m-%Y", "%Y%m%d"):
         try:
-            return datetime.strptime(str(date_str), fmt)
-        except (ValueError, TypeError):
+            return datetime.strptime(str(value).strip(), fmt).date()
+        except ValueError:
             continue
     return None
 
 
-def extract_lines(entry: JournalEntry) -> list:
-    """Extrait les lignes d'une écriture (stockées en JSON)."""
-    lines = entry.lines
-    if isinstance(lines, str):
-        try:
-            lines = json.loads(lines)
-        except (json.JSONDecodeError, TypeError):
-            return []
-    if not isinstance(lines, list):
-        return []
-
-    # Normaliser chaque ligne
-    normalized = []
-    for line in lines:
-        if not isinstance(line, dict):
+def _ecritures(db: Session, organization_id, statuts, date_from=None, date_to=None):
+    """(écritures retenues avec leurs lignes, écritures ignorées)."""
+    d_from, d_to = parse_date(date_from), parse_date(date_to)
+    rows = (
+        db.query(JournalEntry)
+        .filter(JournalEntry.organization_id == organization_id, JournalEntry.status.in_(statuts))
+        .all()
+    )
+    retenues, ignorees = [], []
+    for e in rows:
+        d = parse_date(e.date)
+        if (d_from or d_to) and d is None:
+            ignorees.append({"entry_ref": e.entry_ref, "raison": "date illisible"})
             continue
-        normalized.append({
-            "account_number": str(line.get("account_number", line.get("compte", ""))).strip(),
-            "account_name": line.get("account_name", line.get("libelle_compte", "")),
-            "debit": float(line.get("debit", 0) or 0),
-            "credit": float(line.get("credit", 0) or 0),
-            "label": line.get("label", line.get("libelle", "")),
-        })
-    return normalized
+        if d_from and d < d_from or d_to and d > d_to:
+            continue
+        lignes = lignes_stockees(e.lines)
+        if lignes is None:
+            ignorees.append({"entry_ref": e.entry_ref, "raison": "lignes au format ancien ou déséquilibrées"})
+            continue
+        retenues.append((e, d, lignes))
+    retenues.sort(key=lambda t: (t[1] or date.min, t[0].entry_ref or ""))
+    return retenues, ignorees
+
+
+def _soldes(retenues) -> dict[str, dict]:
+    comptes: dict[str, dict] = {}
+    for _, _, lignes in retenues:
+        for ln in lignes:
+            c = comptes.setdefault(ln["account_number"], {"debit": ZERO, "credit": ZERO})
+            c["debit"] += ln["debit"]
+            c["credit"] += ln["credit"]
+    return comptes
 
 
 # ============================================================
-# 1. GRAND LIVRE (Ledger)
+# GRAND LIVRE
 # ============================================================
 
-def get_ledger(
-    db: Session,
-    organization_id: str,
-    account_number: Optional[str] = None,
-    date_from: Optional[str] = None,
-    date_to: Optional[str] = None,
-    only_validated: bool = False
-) -> dict:
-    """
-    Retourne le grand livre : toutes les écritures classées par compte.
-    """
-    query = db.query(JournalEntry).filter(
-        JournalEntry.organization_id == organization_id
-    )
-
-    if only_validated:
-        query = query.filter(JournalEntry.status == "validated")
-
-    entries = query.all()
-
-    # Filtrer par date si nécessaire
-    if date_from or date_to:
-        filtered = []
-        for e in entries:
-            d = parse_date(e.date)
-            if not d:
+def get_ledger(db: Session, organization_id, account_number=None, date_from=None, date_to=None) -> dict:
+    retenues, ignorees = _ecritures(db, organization_id, STATUTS_DEFINITIFS, date_from, date_to)
+    noms = intitules(db, organization_id)
+    comptes: dict[str, dict] = {}
+    for e, d, lignes in retenues:
+        for ln in lignes:
+            num = ln["account_number"]
+            if account_number and num != account_number:
                 continue
-            if date_from and d < parse_date(date_from):
-                continue
-            if date_to and d > parse_date(date_to):
-                continue
-            filtered.append(e)
-        entries = filtered
-
-    # Regrouper par compte
-    accounts = {}
-    for entry in entries:
-        d = parse_date(entry.date)
-        for line in extract_lines(entry):
-            acc = line["account_number"]
-            if not acc:
-                continue
-            if account_number and acc != account_number:
-                continue
-
-            if acc not in accounts:
-                accounts[acc] = {
-                    "account_number": acc,
-                    "account_name": line["account_name"],
-                    "entries": [],
-                    "total_debit": 0.0,
-                    "total_credit": 0.0,
-                    "balance": 0.0,
-                }
-
-            accounts[acc]["entries"].append({
-                "date": d.strftime("%Y-%m-%d") if d else entry.date,
-                "entry_ref": entry.entry_ref,
-                "label": line["label"],
-                "debit": line["debit"],
-                "credit": line["credit"],
+            c = comptes.setdefault(num, {"account_number": num, "account_name": noms.get(num, ""),
+                                         "entries": [], "td": ZERO, "tc": ZERO})
+            c["td"] += ln["debit"]
+            c["tc"] += ln["credit"]
+            c["entries"].append({
+                "date": d.isoformat() if d else e.date, "entry_ref": e.entry_ref,
+                "journal_code": e.journal_code, "label": ln["label"] or (e.label or ""),
+                "debit": _f(ln["debit"]), "credit": _f(ln["credit"]),
+                "solde_cumule": _f(c["td"] - c["tc"]),
             })
-            accounts[acc]["total_debit"] += line["debit"]
-            accounts[acc]["total_credit"] += line["credit"]
-
-    # Calculer le solde de chaque compte
-    for acc in accounts.values():
-        acc["balance"] = round(acc["total_debit"] - acc["total_credit"], 2)
-        acc["total_debit"] = round(acc["total_debit"], 2)
-        acc["total_credit"] = round(acc["total_credit"], 2)
-        # Trier les entrées par date
-        acc["entries"].sort(key=lambda x: x["date"] or "")
-
-    return {
-        "organization_id": organization_id,
-        "accounts": list(accounts.values()),
-        "total_accounts": len(accounts),
-    }
+    out = []
+    for num in sorted(comptes):
+        c = comptes[num]
+        out.append({"account_number": num, "account_name": c["account_name"], "entries": c["entries"],
+                    "total_debit": _f(c["td"]), "total_credit": _f(c["tc"]),
+                    "balance": _f(c["td"] - c["tc"])})
+    return {"organization_id": str(organization_id), "period": {"from": date_from, "to": date_to},
+            "accounts": out, "total_accounts": len(out), "ecritures_ignorees": ignorees}
 
 
 # ============================================================
-# 2. BALANCE GÉNÉRALE (Trial Balance)
+# BALANCE GÉNÉRALE
 # ============================================================
 
-def get_trial_balance(
-    db: Session,
-    organization_id: str,
-    date_from: Optional[str] = None,
-    date_to: Optional[str] = None
-) -> dict:
-    """
-    Retourne la balance générale : total débit / crédit / solde par compte.
-    """
-    ledger = get_ledger(db, organization_id, date_from=date_from, date_to=date_to)
-
-    balance = []
-    total_debit = 0.0
-    total_credit = 0.0
-    total_solde_debiteur = 0.0
-    total_solde_crediteur = 0.0
-
-    for acc in ledger["accounts"]:
-        solde = acc["balance"]
-        balance.append({
-            "account_number": acc["account_number"],
-            "account_name": acc["account_name"],
-            "total_debit": acc["total_debit"],
-            "total_credit": acc["total_credit"],
-            "solde_debiteur": round(solde, 2) if solde > 0 else 0.0,
-            "solde_crediteur": round(-solde, 2) if solde < 0 else 0.0,
+def get_trial_balance(db: Session, organization_id, date_from=None, date_to=None, provisoire: bool = False) -> dict:
+    statuts = STATUTS_PROVISOIRES if provisoire else STATUTS_DEFINITIFS
+    retenues, ignorees = _ecritures(db, organization_id, statuts, date_from, date_to)
+    noms = intitules(db, organization_id)
+    soldes = _soldes(retenues)
+    lignes = []
+    td = tc = tsd = tsc = ZERO
+    for num in sorted(soldes):
+        s = soldes[num]
+        solde = s["debit"] - s["credit"]
+        lignes.append({
+            "account_number": num, "account_name": noms.get(num, ""),
+            "total_debit": _f(s["debit"]), "total_credit": _f(s["credit"]),
+            "solde_debiteur": _f(solde) if solde > 0 else 0.0,
+            "solde_crediteur": _f(-solde) if solde < 0 else 0.0,
         })
-        total_debit += acc["total_debit"]
-        total_credit += acc["total_credit"]
+        td += s["debit"]
+        tc += s["credit"]
         if solde > 0:
-            total_solde_debiteur += solde
+            tsd += solde
         else:
-            total_solde_crediteur += -solde
-
-    # Vérification de l'équilibre (débit = crédit)
-    is_balanced = abs(total_debit - total_credit) < 0.01
-
+            tsc -= solde
     return {
-        "organization_id": organization_id,
-        "period": {"from": date_from, "to": date_to},
-        "accounts": balance,
-        "totals": {
-            "total_debit": round(total_debit, 2),
-            "total_credit": round(total_credit, 2),
-            "total_solde_debiteur": round(total_solde_debiteur, 2),
-            "total_solde_crediteur": round(total_solde_crediteur, 2),
-        },
-        "is_balanced": is_balanced,
-        "difference": round(total_debit - total_credit, 2),
+        "organization_id": str(organization_id), "period": {"from": date_from, "to": date_to},
+        "provisoire": provisoire,
+        "statuts_inclus": sorted(statuts),
+        "accounts": lignes,
+        "totals": {"total_debit": _f(td), "total_credit": _f(tc),
+                   "total_solde_debiteur": _f(tsd), "total_solde_crediteur": _f(tsc)},
+        "is_balanced": td == tc,
+        "difference": _f(td - tc),
+        "ecritures_ignorees": ignorees,
+        "controle_virements": _controle_585(retenues),
     }
 
 
 # ============================================================
-# 3. JOURNAL CHRONOLOGIQUE
+# JOURNAL
 # ============================================================
 
-def get_journal(
-    db: Session,
-    organization_id: str,
-    date_from: Optional[str] = None,
-    date_to: Optional[str] = None
-) -> dict:
-    """Retourne toutes les écritures classées par date."""
-    query = db.query(JournalEntry).filter(
-        JournalEntry.organization_id == organization_id
-    )
-    entries = query.all()
-
-    journal = []
-    for entry in entries:
-        d = parse_date(entry.date)
-        if date_from or date_to:
-            if not d:
-                continue
-            if date_from and d < parse_date(date_from):
-                continue
-            if date_to and d > parse_date(date_to):
-                continue
-
-        journal.append({
-            "id": str(entry.id),
-            "entry_ref": entry.entry_ref,
-            "date": d.strftime("%Y-%m-%d") if d else entry.date,
-            "source": entry.source,
-            "status": entry.status,
-            "confidence": entry.confidence,
-            "lines": extract_lines(entry),
+def get_journal(db: Session, organization_id, date_from=None, date_to=None, journal_code=None) -> dict:
+    """Journal de toutes les écritures (tous statuts), du plus récent au plus ancien."""
+    retenues, ignorees = _ecritures(db, organization_id, {"validated", "pending", "rejected"}, date_from, date_to)
+    out = []
+    for e, d, lignes in reversed(retenues):
+        if journal_code and e.journal_code != journal_code:
+            continue
+        out.append({
+            "id": str(e.id), "entry_ref": e.entry_ref, "date": d.isoformat() if d else e.date,
+            "journal_code": e.journal_code, "label": e.label, "currency": e.currency,
+            "source": e.source, "status": e.status, "confidence": e.confidence,
+            "transfer_ref": e.transfer_ref,
+            "lines": [{"account_number": ln["account_number"], "debit": _f(ln["debit"]),
+                       "credit": _f(ln["credit"]), "label": ln["label"]} for ln in lignes],
         })
+    return {"organization_id": str(organization_id), "entries": out, "total_entries": len(out),
+            "ecritures_ignorees": ignorees}
 
-    journal.sort(key=lambda x: x["date"] or "", reverse=True)
+
+# ============================================================
+# COMPTE DE RÉSULTAT
+# ============================================================
+
+def _calcul_resultat(soldes: dict, noms: dict) -> dict:
+    charges, produits = [], []
+    tot = {"ao_charges": ZERO, "ao_produits": ZERO, "hao_charges": ZERO, "hao_produits": ZERO,
+           "participation": ZERO, "impots": ZERO}
+    for num in sorted(soldes):
+        s = soldes[num]
+        if num.startswith("6") or num.startswith(CHARGES_HAO):
+            montant = s["debit"] - s["credit"]
+            charges.append({"account_number": num, "account_name": noms.get(num, ""), "montant": _f(montant)})
+            if num.startswith("6"):
+                tot["ao_charges"] += montant
+            elif num.startswith("87"):
+                tot["participation"] += montant
+            elif num.startswith("89"):
+                tot["impots"] += montant
+            else:
+                tot["hao_charges"] += montant
+        elif num.startswith("7") or num.startswith(PRODUITS_HAO):
+            montant = s["credit"] - s["debit"]
+            produits.append({"account_number": num, "account_name": noms.get(num, ""), "montant": _f(montant)})
+            if num.startswith("7"):
+                tot["ao_produits"] += montant
+            else:
+                tot["hao_produits"] += montant
+    rao = tot["ao_produits"] - tot["ao_charges"]
+    rhao = tot["hao_produits"] - tot["hao_charges"]
+    net = rao + rhao - tot["participation"] - tot["impots"]
+    total_charges = tot["ao_charges"] + tot["hao_charges"] + tot["participation"] + tot["impots"]
+    total_produits = tot["ao_produits"] + tot["hao_produits"]
+    return {
+        "charges": charges, "produits": produits,
+        "total_charges": _f(total_charges), "total_produits": _f(total_produits),
+        "resultat_activites_ordinaires": _f(rao),
+        "resultat_hors_activites_ordinaires": _f(rhao),
+        "participation_des_travailleurs": _f(tot["participation"]),
+        "impots_sur_le_resultat": _f(tot["impots"]),
+        "resultat_net": _f(net),
+        "_net": net,
+        "type": "benefice" if net > 0 else "perte" if net < 0 else "equilibre",
+    }
+
+
+def get_income_statement(db: Session, organization_id, date_from=None, date_to=None) -> dict:
+    retenues, ignorees = _ecritures(db, organization_id, STATUTS_DEFINITIFS, date_from, date_to)
+    res = _calcul_resultat(_soldes(retenues), intitules(db, organization_id))
+    res.pop("_net")
+    return {"organization_id": str(organization_id), "period": {"from": date_from, "to": date_to},
+            **res, "ecritures_ignorees": ignorees}
+
+
+# ============================================================
+# BILAN
+# ============================================================
+
+def _rubrique_bilan(num: str, solde: Decimal) -> tuple[str, str, Decimal] | None:
+    """(côté, rubrique, montant) d'un compte de bilan ; None pour les classes 6 à 9."""
+    classe = num[0]
+    if classe == "1":
+        rubrique = "capitaux_propres" if num[:2] in ("10", "11", "12", "13", "14", "15") else "dettes_financieres"
+        return "passif", rubrique, -solde
+    if classe == "2":
+        return "actif", "actif_immobilise", solde  # 28x / 29x créditeurs : montants négatifs (en déduction)
+    if classe == "3":
+        return "actif", "actif_circulant", solde
+    if classe == "4":
+        if num.startswith("49") and not num.startswith("499"):
+            return "actif", "actif_circulant", solde  # dépréciations, en déduction de l'actif
+        if solde >= 0:
+            return "actif", "actif_circulant", solde
+        return "passif", "passif_circulant", -solde
+    if classe == "5":
+        if num.startswith("59") and not num.startswith("599"):
+            return "actif", "tresorerie_actif", solde
+        if solde >= 0:
+            return "actif", "tresorerie_actif", solde
+        return "passif", "tresorerie_passif", -solde  # découvert 521, crédits 56…
+    return None
+
+
+def get_balance_sheet(db: Session, organization_id, date_to=None) -> dict:
+    """Bilan à une date : cumul de toutes les écritures validées jusqu'à cette date.
+    (Les exercices et les reports à nouveau arrivent au Lot 2.)"""
+    retenues, ignorees = _ecritures(db, organization_id, STATUTS_DEFINITIFS, None, date_to)
+    noms = intitules(db, organization_id)
+    soldes = _soldes(retenues)
+    actif = {"actif_immobilise": [], "actif_circulant": [], "tresorerie_actif": []}
+    passif = {"capitaux_propres": [], "dettes_financieres": [], "passif_circulant": [], "tresorerie_passif": []}
+    total_actif = total_passif = ZERO
+    for num in sorted(soldes):
+        s = soldes[num]
+        solde = s["debit"] - s["credit"]
+        if solde == 0:
+            continue
+        r = _rubrique_bilan(num, solde)
+        if r is None:
+            continue
+        cote, rubrique, montant = r
+        item = {"account_number": num, "account_name": noms.get(num, ""), "montant": _f(montant)}
+        if cote == "actif":
+            actif[rubrique].append(item)
+            total_actif += montant
+        else:
+            passif[rubrique].append(item)
+            total_passif += montant
+
+    resultat = _calcul_resultat(soldes, noms)["_net"]
+    if resultat != 0:
+        passif["capitaux_propres"].append({
+            "account_number": "13", "account_name": "Résultat net de l'exercice (en instance d'affectation)",
+            "montant": _f(resultat),
+        })
+        total_passif += resultat
 
     return {
-        "organization_id": organization_id,
-        "entries": journal,
-        "total_entries": len(journal),
+        "organization_id": str(organization_id), "date_to": date_to,
+        "actif": actif, "passif": passif,
+        "resultat_net": _f(resultat),
+        "total_actif": _f(total_actif), "total_passif": _f(total_passif),
+        "is_balanced": total_actif == total_passif,
+        "ecart": _f(total_actif - total_passif),
+        "ecritures_ignorees": ignorees,
+        "controle_virements": _controle_585(retenues),
     }
 
 
 # ============================================================
-# 4. COMPTE DE RÉSULTAT (simplifié)
+# CONTRÔLE DES VIREMENTS INTERNES (585)
 # ============================================================
 
-def get_income_statement(
-    db: Session,
-    organization_id: str,
-    date_from: Optional[str] = None,
-    date_to: Optional[str] = None
-) -> dict:
-    """
-    Génère un compte de résultat simplifié (SYSCOHADA).
-    Charges (classe 6) vs Produits (classe 7).
-    """
-    balance = get_trial_balance(db, organization_id, date_from, date_to)
-
-    charges = []
-    produits = []
-    total_charges = 0.0
-    total_produits = 0.0
-
-    for acc in balance["accounts"]:
-        num = acc["account_number"]
-        if num.startswith("6"):
-            montant = acc["total_debit"] - acc["total_credit"]
-            charges.append({
-                "account_number": num,
-                "account_name": acc["account_name"],
-                "montant": round(montant, 2),
-            })
-            total_charges += montant
-        elif num.startswith("7"):
-            montant = acc["total_credit"] - acc["total_debit"]
-            produits.append({
-                "account_number": num,
-                "account_name": acc["account_name"],
-                "montant": round(montant, 2),
-            })
-            total_produits += montant
-
-    resultat = total_produits - total_charges
-
+def _controle_585(retenues) -> dict:
+    """Le compte 585 doit être soldé : chaque sortie de caisse vers la banque (ou
+    l'inverse) doit avoir sa contrepartie. Liste les virements non appariés."""
+    par_ref: dict[str, dict] = {}
+    solde = ZERO
+    for e, d, lignes in retenues:
+        mouvement = sum((ln["debit"] - ln["credit"] for ln in lignes
+                         if ln["account_number"].startswith(COMPTE_VIREMENTS)), ZERO)
+        if mouvement == 0 and not any(ln["account_number"].startswith(COMPTE_VIREMENTS) for ln in lignes):
+            continue
+        solde += mouvement
+        ref = e.transfer_ref or f"sans-reference:{e.entry_ref}"
+        g = par_ref.setdefault(ref, {"transfer_ref": e.transfer_ref, "solde": ZERO, "ecritures": []})
+        g["solde"] += mouvement
+        g["ecritures"].append({"entry_ref": e.entry_ref, "journal_code": e.journal_code,
+                               "date": d.isoformat() if d else e.date, "montant_585": _f(mouvement)})
+    non_apparies = [
+        {"transfer_ref": g["transfer_ref"], "solde": _f(g["solde"]), "ecritures": g["ecritures"]}
+        for g in par_ref.values() if g["solde"] != 0
+    ]
     return {
-        "organization_id": organization_id,
-        "period": {"from": date_from, "to": date_to},
-        "charges": charges,
-        "produits": produits,
-        "total_charges": round(total_charges, 2),
-        "total_produits": round(total_produits, 2),
-        "resultat_net": round(resultat, 2),
-        "type": "benefice" if resultat > 0 else "perte" if resultat < 0 else "equilibre",
+        "compte": COMPTE_VIREMENTS, "solde": _f(solde), "est_solde": solde == 0,
+        "alerte": None if solde == 0 and not non_apparies else
+        f"Le compte {COMPTE_VIREMENTS} (virements de fonds) n'est pas soldé : "
+        f"{len(non_apparies)} virement(s) sans contrepartie.",
+        "virements_non_apparies": non_apparies,
     }
 
 
-# ============================================================
-# 5. BILAN (simplifié)
-# ============================================================
-
-def get_balance_sheet(
-    db: Session,
-    organization_id: str,
-    date_to: Optional[str] = None
-) -> dict:
-    """
-    Génère un bilan simplifié (SYSCOHADA).
-    Actif (classes 2,3,4,5 débiteurs) vs Passif (classes 1,4 créditeurs).
-    """
-    balance = get_trial_balance(db, organization_id, date_to=date_to)
-
-    actif = []
-    passif = []
-    total_actif = 0.0
-    total_passif = 0.0
-
-    for acc in balance["accounts"]:
-        num = acc["account_number"]
-
-        # ACTIF : classes 2, 3, 5 + 4 débiteur
-        if num.startswith(("2", "3", "5")) or (num.startswith("4") and acc["solde_debiteur"] > 0):
-            montant = acc["solde_debiteur"]
-            if montant > 0:
-                actif.append({
-                    "account_number": num,
-                    "account_name": acc["account_name"],
-                    "montant": montant,
-                })
-                total_actif += montant
-
-        # PASSIF : classe 1 + 4 créditeur
-        elif num.startswith("1") or (num.startswith("4") and acc["solde_crediteur"] > 0):
-            montant = acc["solde_crediteur"]
-            if montant > 0:
-                passif.append({
-                    "account_number": num,
-                    "account_name": acc["account_name"],
-                    "montant": montant,
-                })
-                total_passif += montant
-
-    return {
-        "organization_id": organization_id,
-        "date_to": date_to,
-        "actif": actif,
-        "passif": passif,
-        "total_actif": round(total_actif, 2),
-        "total_passif": round(total_passif, 2),
-        "is_balanced": abs(total_actif - total_passif) < 0.01,
-    }
+def check_transfers(db: Session, organization_id, date_to=None) -> dict:
+    retenues, _ = _ecritures(db, organization_id, STATUTS_DEFINITIFS, None, date_to)
+    return {"organization_id": str(organization_id), "date_to": date_to, **_controle_585(retenues)}

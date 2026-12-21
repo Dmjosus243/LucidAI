@@ -10,6 +10,7 @@ from database import get_db, Profile, Organization, JournalEntry, BankStatement,
 from api.dependencies import get_current_user, is_manager_or_above
 from api.audit import log_action
 from config import config
+from engine.ecritures import ZERO, lignes_stockees
 from engine.reconciliation import reconcile, automation_rate
 
 router = APIRouter(tags=["recon"])
@@ -75,14 +76,23 @@ def _parse_statement(ext: str, content: bytes, account_id: str | None) -> list:
 
 
 def _journal_lines(db: Session, org_id) -> list:
-    entries = db.query(JournalEntry).filter(JournalEntry.organization_id == org_id).all()
+    """Mouvements bancaires des écritures VALIDÉES : montant = débit - crédit des
+    comptes 52x (Banques), au signe du relevé (+ entrée, - sortie)."""
+    entries = (db.query(JournalEntry)
+               .filter(JournalEntry.organization_id == org_id, JournalEntry.status == "validated").all())
     lines = []
     for e in entries:
-        first = (e.lines or [{}])[0] if e.lines else {}
+        lignes = lignes_stockees(e.lines)
+        if not lignes:
+            continue
+        mouvement = sum((ln["debit"] - ln["credit"] for ln in lignes if ln["account_number"].startswith("52")),
+                        ZERO)
+        if mouvement == 0:
+            continue
         lines.append({
             "date": e.date,
-            "label": first.get("label"),
-            "amount": first.get("amount"),
+            "label": e.label or lignes[0]["label"],
+            "amount": float(mouvement),
             "ref": e.entry_ref,
             "entry_id": e.id,
         })

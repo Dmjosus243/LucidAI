@@ -34,7 +34,8 @@ def build_context(org_data: dict) -> str:
         total = 0.0
         for e in entries:
             sources[e.get("source", "manuel")] = sources.get(e.get("source", "manuel"), 0) + 1
-            total += float((e.get("lines") or [{}])[0].get("amount") or 0.0) if e.get("lines") else 0.0
+            # Montant d'une écriture = total de ses débits (format unique des lignes)
+            total += sum(float(ln.get("debit") or 0) for ln in (e.get("lines") or []) if isinstance(ln, dict))
         parts.append(
             "- Répartition par source : "
             + ", ".join(f"{k} {v}" for k, v in sources.items())
@@ -116,8 +117,8 @@ def answer(question: str, org_data: dict, history: list | None = None) -> dict:
 
     if _HAS_LLM:
         try:
-            from config import config
-            if config.GEMINI_API_KEY:
+            from agents.llm import llm_available
+            if llm_available():
                 # Appel LLM borné dans le temps. IMPORTANT : on n'utilise PAS
                 # `with ThreadPoolExecutor` car son `shutdown(wait=True)` à la
                 # sortie bloque jusqu'à la fin réelle de l'appel réseau, ce qui

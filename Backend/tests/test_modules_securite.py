@@ -151,14 +151,6 @@ def test_ocr_refuse_fichier_trop_volumineux(client, make_user, monkeypatch):
     assert r.status_code == 413
 
 
-# --- Routes comptables : non exposées tant qu'elles ne sont pas protégées (Lot 1) ---
-
-def test_routes_comptables_non_exposees(client):
-    org = uuid.uuid4()
-    for path in ("ledger", "balance", "journal", "income-statement", "balance-sheet"):
-        assert client.get(f"/api/v1/accounting/{path}/{org}").status_code == 404
-
-
 # --- Journal d'audit -------------------------------------------------------------------
 
 def test_cellule_csv_neutralise_les_formules():

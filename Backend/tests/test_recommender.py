@@ -24,9 +24,9 @@ def _answer(q):
 ORG = {
     "org_name": "PME Test",
     "entries": [
-        {"source": "ocr", "lines": [{"label": "Facture A", "amount": 1000.0}], "date": "2024-01-01"},
-        {"source": "manuel", "lines": [{"label": "Facture B", "amount": 500.0}], "date": "2024-01-02"},
-        {"source": "ocr", "lines": [{"label": "Facture C", "amount": 300.0}], "date": "2024-02-01"},
+        {"source": "ocr", "lines": [{"account_number": "605", "debit": 1000.0, "credit": 0.0, "label": "Facture A"}, {"account_number": "571", "debit": 0.0, "credit": 1000.0, "label": "Facture A"}], "date": "2024-01-01"},
+        {"source": "manuel", "lines": [{"account_number": "605", "debit": 500.0, "credit": 0.0, "label": "Facture B"}, {"account_number": "571", "debit": 0.0, "credit": 500.0, "label": "Facture B"}], "date": "2024-01-02"},
+        {"source": "ocr", "lines": [{"account_number": "605", "debit": 300.0, "credit": 0.0, "label": "Facture C"}, {"account_number": "571", "debit": 0.0, "credit": 300.0, "label": "Facture C"}], "date": "2024-02-01"},
     ],
     "analyses": [{"risk_score": 42.0, "status": "done"}],
     "anomalies": [{"type": "Duplicata"}, {"type": "Fraude potentielle"}, {"type": "Duplicata"}],
@@ -77,3 +77,8 @@ def test_source_counts():
 def test_answer_never_crashes_on_empty():
     result = _answer("salut")
     assert result["text"]
+
+
+def test_build_context_total_lu_dans_les_debits():
+    ctx = recommender.build_context(ORG)
+    assert "Total 1 800 CDF" in ctx

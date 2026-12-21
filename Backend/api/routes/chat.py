@@ -38,7 +38,9 @@ def _require_org(user: Profile, db: Session) -> Organization:
 def _gather_org_data(db: Session, org_id) -> dict:
     """Rassemble les données de l'organisation pour le contexte assistant."""
     org = db.query(Organization).filter(Organization.id == org_id).first()
-    entries = db.query(JournalEntry).filter(JournalEntry.organization_id == org_id).all()
+    # Seules les écritures validées font foi
+    entries = (db.query(JournalEntry)
+               .filter(JournalEntry.organization_id == org_id, JournalEntry.status == "validated").all())
     analyses = db.query(Analysis).filter(Analysis.organization_id == org_id).all()
     anomalies = []
     for a in analyses:
