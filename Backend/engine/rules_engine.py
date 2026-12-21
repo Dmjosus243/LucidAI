@@ -30,7 +30,7 @@ from config import config
 
 logger = logging.getLogger(__name__)
 
-ENGINE_VERSION = "2.0.0"
+ENGINE_VERSION = "2.1.0"
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 SEVERITY_FLOOR = {"critical": 60, "high": 40, "medium": 20, "low": 5}
 
@@ -312,6 +312,50 @@ class RulesEngine:
         return out
 
     # ------------------------------------------------------------------
+    # MOTEUR 4 : PIC MENSUEL PAR FOURNISSEUR
+    # Le total d'un mois est comparé à la médiane des mois précédents du même
+    # fournisseur (au moins 2 mois d'historique). Un ratio >= 2,5 est signalé.
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _temporal_engine(df: pd.DataFrame, s: AuditSettings, spike_ratio: float = 2.5) -> list[dict]:
+        if not {"amount", "vendor", "date"}.issubset(df.columns):
+            return []
+        data = df.dropna(subset=["amount", "vendor", "date"]).copy()
+        data["date"] = pd.to_datetime(data["date"], errors="coerce")
+        data = data.dropna(subset=["date"])
+        if data.empty or data["date"].nunique() < 3:
+            return []
+        data["_vkey"] = data["vendor"].map(normalize_vendor)
+        data["_month"] = data["date"].dt.to_period("M").astype(str)
+        out = []
+        for _, g in data.groupby("_vkey"):
+            monthly = g.groupby("_month")["amount"].sum().sort_index()
+            for i, (month, total) in enumerate(monthly.items()):
+                if i < 2:
+                    continue
+                baseline = float(monthly.iloc[:i].median())
+                if baseline <= 0:
+                    continue
+                ratio = float(total) / baseline
+                if ratio < spike_ratio:
+                    continue
+                rows_in_month = g[g["_month"] == month]
+                vendor = rows_in_month.iloc[0]["vendor"]
+                out.append(_anomaly(
+                    "Pic mensuel anormal", "medium", min(0.9, 0.5 + min(ratio, 8) * 0.05),
+                    f"{vendor} : {_fmt(total, s.currency)} en {month} "
+                    f"(médiane des mois précédents {_fmt(baseline, s.currency)})",
+                    _rows(rows_in_month),
+                    reference={"vendor": vendor, "month": month, "total": float(total), "baseline": baseline},
+                    summary="La dépense mensuelle de ce fournisseur est anormalement élevée ce mois-ci.",
+                    reason=f"Le total dépasse {ratio:.1f} fois la médiane des mois précédents.",
+                    red_flags=["Pic de dépense", "Activation soudaine de fournisseur"],
+                    suggested_action=f"Justifier la hausse des dépenses auprès de {vendor} et vérifier "
+                                     "les pièces justificatives du mois concerné.",
+                ))
+        return out
+
+    # ------------------------------------------------------------------
     @staticmethod
     def detect_anomalies(df: pd.DataFrame, settings: AuditSettings | None = None) -> list[dict]:
         s = settings or AuditSettings()
@@ -324,6 +368,7 @@ class RulesEngine:
             RulesEngine._rule_engine(df, s)
             + RulesEngine._statistical_engine(df, s)
             + RulesEngine._splitting_engine(df, s)
+            + RulesEngine._temporal_engine(df, s)
         )
         anomalies.sort(key=lambda a: (SEVERITY_ORDER.get(a.get("severity"), 4), -a.get("confidence", 0)))
         return anomalies
