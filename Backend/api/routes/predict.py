@@ -15,7 +15,8 @@ from sqlalchemy.orm import Session
 from database import get_db, Profile, Organization, JournalEntry
 from api.dependencies import get_current_user, require_manager_or_above, is_manager_or_above
 from api.audit import log_action
-from engine.prediction import predict_cash_book
+from engine.prediction import QUESTIONS_EXPERT, predict_cash_book
+from services.ecritures_service import creer_ecriture, rejeter_ecriture, serialiser, valider_ecriture
 
 router = APIRouter(tags=["predict"])
 
@@ -25,6 +26,7 @@ class CashOperation(BaseModel):
     description: str = ""
     amount: float
     direction: str = "in"  # in (encaissement) | out (décaissement)
+    currency: str = "CDF"
 
 
 class CashBookRequest(BaseModel):
@@ -59,37 +61,27 @@ async def predict_from_cash(
     ops = [op.model_dump() for op in req.operations]
     proposals = predict_cash_book(ops)
 
-    created = []
+    created, a_classer = [], []
     for p in proposals:
-        entry = JournalEntry(
-            id=uuid.uuid4(),
-            organization_id=org.id,
-            user_id=user.id,
-            entry_ref=p["entry_ref"],
-            date=p["date"],
-            source="predicted",
-            confidence=p["confidence"],
-            lines=p["lines"],
-            status="pending",
-        )
-        db.add(entry)
-        created.append({
-            "id": str(entry.id),
-            "entry_ref": p["entry_ref"],
-            "date": p["date"],
-            "confidence": p["confidence"],
-            "category": p["category"],
-            "description": p["description"],
-            "lines": p["lines"],
-            "status": "pending",
-        })
+        if p["statut"] == "a_classer":
+            a_classer.append({k: p[k] for k in ("date", "description", "amount", "direction", "currency")})
+            continue
+        for e in p["ecritures"]:
+            entry = creer_ecriture(
+                db, org.id, user, lines=e["lines"], date=p["date"], label=p["description"],
+                journal_code=e["journal_code"], currency=p["currency"], source="predicted",
+                confidence=p["confiance"], entry_ref=e["entry_ref"], transfer_ref=e["transfer_ref"],
+            )
+            created.append({**serialiser(entry), "category": p["categorie"], "description": p["description"]})
     db.commit()
 
     log_action(
         db, str(user.id), "predict.from_cash",
-        {"count": len(created), "source": "predicted"},
+        {"count": len(created), "a_classer": len(a_classer), "source": "predicted"},
+        request.client.host if request.client else None, org.id,
     )
-    return {"created": created, "count": len(created)}
+    return {"created": created, "count": len(created), "a_classer": a_classer,
+            "questions_expert": QUESTIONS_EXPERT}
 
 
 @router.get("/predict/pending")
@@ -108,18 +100,7 @@ async def list_pending(
         .limit(200)
         .all()
     )
-    return [
-        {
-            "id": str(e.id),
-            "entry_ref": e.entry_ref,
-            "date": e.date,
-            "confidence": e.confidence,
-            "lines": e.lines or [],
-            "status": e.status,
-            "created_at": e.created_at.isoformat() if e.created_at else None,
-        }
-        for e in entries
-    ]
+    return [serialiser(e) for e in entries]
 
 
 def _get_scoped_entry(db: Session, user: Profile, entry_id: uuid.UUID) -> JournalEntry:
@@ -143,11 +124,7 @@ async def validate_prediction(
     if not is_manager_or_above(user):
         raise HTTPException(403, "Réservé au manager ou au-dessus")
     entry = _get_scoped_entry(db, user, entry_id)
-    if entry.status == "validated":
-        raise HTTPException(400, "Déjà validée")
-
-    entry.status = "validated"
-    entry.validated_by = user.id
+    valider_ecriture(db, entry, user)
     db.commit()
 
     log_action(db, str(user.id), "predict.validate", {"entry_ref": entry.entry_ref})
@@ -163,9 +140,7 @@ async def reject_prediction(
     if not is_manager_or_above(user):
         raise HTTPException(403, "Réservé au manager ou au-dessus")
     entry = _get_scoped_entry(db, user, entry_id)
-    if entry.status == "validated":
-        raise HTTPException(400, "Impossible de rejeter une écriture validée")
-    entry.status = "rejected"
+    rejeter_ecriture(entry)
     db.commit()
     log_action(db, str(user.id), "predict.reject", {"entry_ref": entry.entry_ref})
     return {"ok": True, "entry_ref": entry.entry_ref, "status": "rejected"}

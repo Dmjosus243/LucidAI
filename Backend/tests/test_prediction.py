@@ -1,86 +1,129 @@
-# -*- coding: utf-8 -*-
-"""Tests du moteur d'écritures prédictives (Feature 3).
+"""Propositions d'écritures du brouillard de caisse — tests d'acceptation du Lot 1.
 
-Vérifie : équilibre débit/crédit, classification par mots-clés, comptes de
-trésorerie (530 caisse / 512 banque), confiance, et rejet des montants nuls.
+Chacune des 12 opérations de référence (100 000 CDF) doit produire EXACTEMENT
+l'écriture attendue en SYSCOHADA révisé. L'ancien moteur proposait 530 / 512 / 60 /
+61 / 64 / 70 et trouvait « ca » dans « location » : tous ces cas échouaient.
 """
+import pytest
 
-from engine.prediction import (
-    predict_op,
-    predict_cash_book,
-    classify,
-    _next_ref,
-)
+from engine.prediction import classify, predict_cash_book, predict_op
+
+M = 100000.0
 
 
-def test_predict_op_is_balanced():
-    en = predict_op({"date": "2024-01-05", "description": "Vente au comptant", "amount": 1000, "direction": "in"})
-    assert en is not None
-    total_debit = sum(ln["debit"] or 0 for ln in en["lines"])
-    total_credit = sum(ln["credit"] or 0 for ln in en["lines"])
-    assert total_debit == total_credit
-    assert total_debit == 1000.0
-
-
-def test_encaissement_vente_credite_le_compte_70():
-    en = predict_op({"description": "Vente au comptant", "amount": 500, "direction": "in"})
-    accounts = {ln["account"]: ln for ln in en["lines"]}
-    assert "530" in accounts  # trésorerie
-    assert "70" in accounts  # ventes
-    assert accounts["70"]["credit"] == 500.0
-    assert accounts["530"]["debit"] == 500.0
-    assert en["confidence"] >= 0.8
-    assert en["status"] == "pending"
-
-
-def test_decaissement_achat_debite_le_compte_60():
-    en = predict_op({"description": "Achat de marchandises", "amount": 300, "direction": "out"})
-    accounts = {ln["account"]: ln for ln in en["lines"]}
-    assert "530" in accounts
-    assert "60" in accounts
-    assert accounts["60"]["debit"] == 300.0
-    assert accounts["530"]["credit"] == 300.0
-
-
-def test_operation_bancaire_utilise_512():
-    en = predict_op({"description": "Virement banque client", "amount": 200, "direction": "in"})
-    accounts = {ln["account"]: ln for ln in en["lines"]}
-    assert "512" in accounts
-    assert "530" not in accounts
-
-
-def test_classify_reconnait_categories():
-    assert classify("Paiement salaire staff")[0] == "salaire"
-    assert classify("Loyer de l'entrepôt")[0] == "loyer"
-    assert classify("Taxe DGI")[0] == "impot"
-
-
-def test_classify_inconnu_retourne_vide():
-    cat, account = classify("Achat élément non spécifié")
-    # "achat" n'est pas un mot-clé (seul "achat" l'est, ici on teste un terme absent)
-    assert isinstance(cat, str)
-
-
-def test_montant_nul_ou_negatif_rejete():
-    assert predict_op({"description": "x", "amount": 0, "direction": "in"}) is None
-    assert predict_op({"description": "x", "amount": -5, "direction": "in"}) is None
-    assert predict_op({"description": "x", "amount": "abc", "direction": "in"}) is None
-
-
-def test_predict_cash_book_multiple():
-    ops = [
-        {"date": "2024-01-01", "description": "Vente", "amount": 100, "direction": "in"},
-        {"date": "2024-01-02", "description": "Achat", "amount": 50, "direction": "out"},
+def _ecritures(description, direction):
+    p = predict_op({"description": description, "amount": M, "direction": direction, "date": "2026-12-01"})
+    assert p is not None and p["statut"] == "propose", p
+    return [
+        (e["journal_code"], {(ln["account_number"], "D" if ln["debit"] else "C", ln["debit"] or ln["credit"])
+                             for ln in e["lines"]})
+        for e in p["ecritures"]
     ]
-    entries = predict_cash_book(ops)
-    assert len(entries) == 2
-    for en in entries:
-        assert en["source"] == "predicted"
-        assert en["status"] == "pending"
-        assert en["entry_ref"].startswith("PRED-")
 
 
-def test_entry_ref_unique():
-    assert predict_op({"description": "Vente", "amount": 1, "direction": "in"})["entry_ref"] \
-        != predict_op({"description": "Vente", "amount": 1, "direction": "in"})["entry_ref"]
-    assert _next_ref() != _next_ref()
+def _D(compte):
+    return (compte, "D", M)
+
+
+def _C(compte):
+    return (compte, "C", M)
+
+
+@pytest.mark.parametrize("libelle,sens,debit,credit", [
+    ("Vente comptoir", "in", "571", "701"),
+    ("Loyer du bureau", "out", "622", "571"),
+    ("Location véhicule", "out", "622", "571"),
+    ("Carburant groupe électrogène", "out", "605", "571"),
+    ("Paiement facture fournisseur", "out", "401", "571"),
+    ("Paiement TVA DGI", "out", "444", "571"),
+])
+def test_operation_simple(libelle, sens, debit, credit):
+    assert _ecritures(libelle, sens) == [("CA", {_D(debit), _C(credit)})]
+
+
+def test_achat_fournitures_de_bureau_604_ou_605():
+    [(journal, lignes)] = _ecritures("Achat fournitures de bureau", "out")
+    assert journal == "CA" and _C("571") in lignes
+    [debit] = [ln for ln in lignes if ln[1] == "D"]
+    assert debit[0] in ("604", "605")
+
+
+def test_remboursement_pret_debite_un_compte_16():
+    [(journal, lignes)] = _ecritures("Remboursement prêt", "out")
+    assert journal == "CA" and _C("571") in lignes
+    [debit] = [ln for ln in lignes if ln[1] == "D"]
+    assert debit[0].startswith("16")
+
+
+def test_apport_du_gerant_credite_101_ou_46():
+    [(journal, lignes)] = _ecritures("Apport du gérant", "in")
+    assert journal == "CA" and _D("571") in lignes
+    [credit] = [ln for ln in lignes if ln[1] == "C"]
+    assert credit[0] == "101" or credit[0].startswith("46")
+
+
+@pytest.mark.parametrize("libelle", ["Versement espèces à la banque", "Dépôt de la recette en banque"])
+def test_versement_en_banque_passe_par_585(libelle):
+    p = predict_op({"description": libelle, "amount": M, "direction": "out"})
+    assert [(e["journal_code"], {(ln["account_number"], "D" if ln["debit"] else "C") for ln in e["lines"]})
+            for e in p["ecritures"]] == [
+        ("CA", {("585", "D"), ("571", "C")}),
+        ("BQ", {("521", "D"), ("585", "C")}),
+    ]
+    refs = {e["transfer_ref"] for e in p["ecritures"]}
+    assert len(refs) == 1 and None not in refs
+
+
+def test_retrait_banque_pour_la_caisse_passe_par_585():
+    assert _ecritures("Retrait banque pour alimenter la caisse", "in") == [
+        ("BQ", {_D("585"), _C("521")}),
+        ("CA", {_D("571"), _C("585")}),
+    ]
+
+
+def test_mots_entiers_location_n_est_pas_une_vente():
+    regle, _ = classify("Location véhicule", "out")
+    assert regle.categorie == "loyer"
+    # « ca » ne doit plus être trouvé à l'intérieur d'un mot
+    assert classify("Facture location", "in")[0] is None
+
+
+def test_operation_non_reconnue_a_classer_sans_compte_par_defaut():
+    for sens in ("in", "out"):
+        p = predict_op({"description": "Opération xyz", "amount": 5000, "direction": sens})
+        assert p["statut"] == "a_classer"
+        assert p["ecritures"] == []
+        assert p["confiance"] == 0.0
+
+
+def test_confiance_calculee_et_non_fixe():
+    _, precise = classify("Loyer", "out")
+    _, diluee = classify("Loyer du dépôt annexe quartier Gombe", "out")
+    assert 0 < diluee < precise <= 0.95
+
+
+def test_ecritures_equilibrees():
+    for p in predict_cash_book([
+        {"description": "Vente comptoir", "amount": 1234.56, "direction": "in"},
+        {"description": "Versement espèces à la banque", "amount": 999.99, "direction": "out"},
+    ]):
+        for e in p["ecritures"]:
+            assert sum(ln["debit"] for ln in e["lines"]) == sum(ln["credit"] for ln in e["lines"])
+
+
+def test_montant_nul_negatif_ou_invalide_rejete():
+    assert predict_op({"description": "Vente", "amount": 0, "direction": "in"}) is None
+    assert predict_op({"description": "Vente", "amount": -5, "direction": "in"}) is None
+    assert predict_op({"description": "Vente", "amount": "abc", "direction": "in"}) is None
+    assert predict_op({"description": "Vente", "amount": 10, "direction": "autre"}) is None
+
+
+def test_references_uniques():
+    a = predict_op({"description": "Vente", "amount": 1, "direction": "in"})["ecritures"][0]["entry_ref"]
+    b = predict_op({"description": "Vente", "amount": 1, "direction": "in"})["ecritures"][0]["entry_ref"]
+    assert a != b and a.startswith("PRED-")
+
+
+def test_devise_conservee():
+    p = predict_op({"description": "Vente comptoir", "amount": 50, "direction": "in", "currency": "usd"})
+    assert p["currency"] == "USD"
