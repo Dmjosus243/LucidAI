@@ -5,6 +5,7 @@ d'une autre organisation, documents/sessions/écritures accessibles d'une
 organisation à l'autre, routes comptables non authentifiées.
 """
 import io
+import secrets
 import json
 import uuid
 
@@ -14,7 +15,7 @@ from api.routes.banking import SIGNATURE_HEADER, webhook_signature
 from config import config
 from database import BankAccount, JournalEntry, SessionLocal, WebhookEvent
 
-SECRET = "secret-de-test-webhook"  # valeur factice, propre aux tests
+SECRET = secrets.token_urlsafe(32)  # généré à chaque exécution des tests
 
 
 @pytest.fixture
