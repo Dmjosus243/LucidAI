@@ -1,7 +1,10 @@
+import csv
+import io
 import secrets
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -261,33 +264,81 @@ def get_org_analyses(db: Session = Depends(get_db), user: Profile = Depends(get_
     ]
 
 
+def _scoped_audit_query(db: Session, user: Profile):
+    """Journal d'audit visible par l'utilisateur : tout pour le super_admin, sinon
+    uniquement son organisation (réservé à l'administrateur de l'organisation)."""
+    query = db.query(AuditLog)
+    if is_super_admin(user):
+        return query
+    require_org_admin(user)
+    if not user.organization_id:
+        return query.filter(False)
+    member_ids = db.query(Profile.id).filter(Profile.organization_id == user.organization_id)
+    return query.filter(
+        (AuditLog.organization_id == user.organization_id) | (AuditLog.user_id.in_(member_ids))
+    )
+
+
+def _serialize_log(log_entry: AuditLog) -> dict:
+    return {
+        "id": str(log_entry.id),
+        "user_id": str(log_entry.user_id) if log_entry.user_id else None,
+        "action": log_entry.action,
+        "details": log_entry.details,
+        "ip_address": log_entry.ip_address,
+        "created_at": log_entry.created_at.isoformat() if log_entry.created_at else None,
+    }
+
+
+def _csv_cell(value) -> str:
+    """Neutralise l'injection de formules (=, +, -, @) à l'ouverture dans un tableur."""
+    text = "" if value is None else str(value)
+    if text[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
 @router.get("/audit-logs")
 def get_audit_logs(
     db: Session = Depends(get_db),
     user: Profile = Depends(get_current_user),
+    skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
+    action: str | None = Query(None, max_length=100),
 ):
-    query = db.query(AuditLog)
-    if not is_super_admin(user):
-        require_org_admin(user)
-        if not user.organization_id:
-            return []
-        member_ids = db.query(Profile.id).filter(Profile.organization_id == user.organization_id)
-        query = query.filter(
-            (AuditLog.organization_id == user.organization_id) | (AuditLog.user_id.in_(member_ids))
-        )
+    query = _scoped_audit_query(db, user)
+    if action:
+        query = query.filter(AuditLog.action == action)
+    total = query.count()
+    logs = query.order_by(AuditLog.created_at.desc()).offset(skip).limit(limit).all()
+    return {"total": total, "items": [_serialize_log(log_entry) for log_entry in logs]}
+
+
+@router.get("/audit-logs/export")
+def export_audit_logs(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: Profile = Depends(get_current_user),
+    action: str | None = Query(None, max_length=100),
+    limit: int = Query(2000, ge=1, le=10000),
+):
+    query = _scoped_audit_query(db, user)
+    if action:
+        query = query.filter(AuditLog.action == action)
     logs = query.order_by(AuditLog.created_at.desc()).limit(limit).all()
-    return [
-        {
-            "id": str(log_entry.id),
-            "user_id": str(log_entry.user_id) if log_entry.user_id else None,
-            "action": log_entry.action,
-            "details": log_entry.details,
-            "ip_address": log_entry.ip_address,
-            "created_at": log_entry.created_at.isoformat() if log_entry.created_at else None,
-        }
-        for log_entry in logs
-    ]
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["id", "user_id", "action", "details", "ip_address", "created_at"])
+    for log_entry in logs:
+        row = _serialize_log(log_entry)
+        writer.writerow([_csv_cell(row[k]) for k in ("id", "user_id", "action", "details", "ip_address", "created_at")])
+    log_action(db, user.id, "audit.export", {"count": len(logs)}, client_ip(request), user.organization_id)
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="audit_logs.csv"'},
+    )
 
 
 # ---------- Super administrateur de la plateforme ----------
