@@ -14,6 +14,7 @@ from api.dependencies import (
 from api.mailer import send_email
 from api.ratelimit import limiter
 from database import Organization, PasswordReset, Profile, get_db, utcnow
+from services.plan_comptable import charger_plan_organisation
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -75,6 +76,8 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
         token_version=0,
     )
     db.add(user)
+    # Chaque nouvelle organisation reçoit le plan de comptes SYSCOHADA révisé
+    charger_plan_organisation(db, org.id)
     db.commit()
 
     log_action(db, user.id, "register", {"email": email}, client_ip(request), org.id)

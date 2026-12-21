@@ -5,7 +5,7 @@ import uuid
 
 from sqlalchemy import (
     JSON, Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String,
-    Text, Uuid, create_engine, text,
+    Text, UniqueConstraint, Uuid, create_engine, text,
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
@@ -213,9 +213,16 @@ class JournalEntry(Base):
     date = Column(String, nullable=True)
     source = Column(String, default="manuel")  # ocr | recon | predicted | manuel
     confidence = Column(Float, default=0.0)
+    # Lignes : [{"account_number", "debit", "credit", "label"}] (format unique, voir engine/ecritures.py)
     lines = Column(JSON, default=list)
     status = Column(String, default="pending")  # pending | validated | rejected
     validated_by = Column(Uuid, ForeignKey("profiles.id"), nullable=True)
+    label = Column(String, nullable=True)
+    journal_code = Column(String(4), default="OD")  # CA | BQ | AC | VE | OD
+    currency = Column(String(3), default="CDF")
+    # Les deux écritures d'un virement de fonds (compte 585) partagent cette référence
+    transfer_ref = Column(String, nullable=True, index=True)
+    validated_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=utcnow)
 
 
@@ -303,10 +310,12 @@ class ChartOfAccount(Base):
     organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=False, index=True)
     account_number = Column(String(20), nullable=False)
     account_name = Column(String, nullable=False)
-    account_type = Column(String(20))
+    account_type = Column(String(20))  # nature : actif | passif | charge | produit | hors_bilan | analytique
     parent_id = Column(Uuid, ForeignKey("chart_of_accounts.id"), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("organization_id", "account_number", name="uq_chart_org_account"),)
 
 # ---------- INITIALISATION ----------
 
@@ -365,6 +374,8 @@ _PG_DDL = [
         user_id UUID NOT NULL REFERENCES profiles(id), entry_ref VARCHAR NOT NULL, date VARCHAR,
         source VARCHAR DEFAULT 'manuel', confidence FLOAT DEFAULT 0, lines JSON DEFAULT '[]',
         status VARCHAR DEFAULT 'pending', validated_by UUID REFERENCES profiles(id),
+        label VARCHAR, journal_code VARCHAR(4) DEFAULT 'OD', currency VARCHAR(3) DEFAULT 'CDF',
+        transfer_ref VARCHAR, validated_at TIMESTAMP,
         created_at TIMESTAMP DEFAULT now())""",
     """CREATE TABLE IF NOT EXISTS bank_accounts (
         id UUID PRIMARY KEY, organization_id UUID REFERENCES organizations(id),
@@ -398,7 +409,8 @@ _PG_DDL = [
         id UUID PRIMARY KEY, organization_id UUID NOT NULL REFERENCES organizations(id),
         account_number VARCHAR(20) NOT NULL, account_name VARCHAR NOT NULL, account_type VARCHAR(20),
         parent_id UUID REFERENCES chart_of_accounts(id), is_active BOOLEAN NOT NULL DEFAULT TRUE,
-        created_at TIMESTAMP DEFAULT now())""",
+        created_at TIMESTAMP DEFAULT now(),
+        CONSTRAINT uq_chart_org_account UNIQUE (organization_id, account_number))""",
 ]
 
 _PG_MIGRATIONS = [
@@ -432,6 +444,14 @@ _PG_MIGRATIONS = [
     "CREATE INDEX IF NOT EXISTS ix_uploads_user_id ON uploads (user_id)",
     "CREATE INDEX IF NOT EXISTS ix_payments_organization_id ON payments (organization_id)",
     "CREATE INDEX IF NOT EXISTS ix_payments_status ON payments (status)",
+    # Lot 1 : colonnes ajoutées à journal_entries (table créée au Lot 0)
+    "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS label VARCHAR",
+    "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS journal_code VARCHAR(4) DEFAULT 'OD'",
+    "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS currency VARCHAR(3) DEFAULT 'CDF'",
+    "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS transfer_ref VARCHAR",
+    "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS validated_at TIMESTAMP",
+    "CREATE INDEX IF NOT EXISTS ix_journal_entries_transfer_ref ON journal_entries (transfer_ref)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_chart_org_account_idx ON chart_of_accounts (organization_id, account_number)",
 ]
 
 

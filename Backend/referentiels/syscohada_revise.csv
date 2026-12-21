@@ -1,0 +1,513 @@
+# Plan de comptes SYSCOHADA révisé (Acte uniforme OHADA relatif au droit comptable, 2017).
+# STATUT : référence de travail rédigée par LucidAI, À VALIDER PAR UN EXPERT-COMPTABLE.
+# a_verifier=oui : intitulé ou nature à confirmer sur le texte officiel. Le compte 20 (charges immobilisées) est volontairement absent du référentiel révisé.
+numero;intitule;classe;nature;a_verifier
+10;Capital;1;passif;non
+101;Capital social;1;passif;non
+102;Capital par dotation;1;passif;non
+103;Capital personnel;1;passif;non
+104;Compte de l'exploitant;1;passif;non
+105;Primes liées au capital social;1;passif;non
+106;Écarts de réévaluation;1;passif;non
+109;Apporteurs, capital souscrit, non appelé;1;passif;oui
+11;Réserves;1;passif;non
+111;Réserve légale;1;passif;non
+112;Réserves statutaires ou contractuelles;1;passif;non
+113;Réserves réglementées;1;passif;non
+118;Autres réserves;1;passif;non
+12;Report à nouveau;1;passif;non
+121;Report à nouveau créditeur;1;passif;non
+129;Report à nouveau débiteur;1;passif;oui
+13;Résultat net de l'exercice;1;passif;non
+130;Résultat en instance d'affectation;1;passif;non
+131;Résultat net : bénéfice;1;passif;non
+139;Résultat net : perte;1;passif;oui
+14;Subventions d'investissement;1;passif;non
+141;Subventions d'équipement;1;passif;non
+148;Autres subventions d'investissement;1;passif;non
+15;Provisions réglementées et fonds assimilés;1;passif;non
+151;Amortissements dérogatoires;1;passif;non
+152;Plus-values de cession à réinvestir;1;passif;non
+153;Fonds réglementés;1;passif;non
+154;Provisions spéciales de réévaluation;1;passif;non
+155;Provisions réglementées relatives aux immobilisations;1;passif;non
+156;Provisions réglementées relatives aux stocks;1;passif;non
+157;Provisions pour investissement;1;passif;non
+158;Autres provisions et fonds réglementés;1;passif;non
+16;Emprunts et dettes assimilées;1;passif;non
+161;Emprunts obligataires;1;passif;non
+162;Emprunts et dettes auprès des établissements de crédit;1;passif;non
+163;Avances reçues de l'État;1;passif;non
+164;Avances reçues et comptes courants bloqués;1;passif;non
+165;Dépôts et cautionnements reçus;1;passif;non
+166;Intérêts courus;1;passif;non
+167;Avances assorties de conditions particulières;1;passif;non
+168;Autres emprunts et dettes;1;passif;non
+17;Dettes de location-acquisition;1;passif;non
+172;Dettes de location-acquisition / crédit-bail immobilier;1;passif;non
+173;Dettes de location-acquisition / crédit-bail mobilier;1;passif;non
+174;Dettes de location-acquisition / location-vente;1;passif;non
+176;Intérêts courus;1;passif;non
+178;Autres dettes de location-acquisition;1;passif;non
+18;Dettes liées à des participations et comptes de liaison;1;passif;oui
+181;Dettes liées à des participations;1;passif;non
+182;Dettes liées à des sociétés en participation;1;passif;non
+183;Intérêts courus sur dettes liées à des participations;1;passif;non
+184;Comptes permanents bloqués des établissements et succursales;1;passif;non
+185;Comptes permanents non bloqués des établissements et succursales;1;passif;non
+186;Comptes de liaison charges;1;passif;oui
+187;Comptes de liaison produits;1;passif;oui
+188;Comptes de liaison des sociétés en participation;1;passif;oui
+19;Provisions pour risques et charges;1;passif;non
+191;Provisions pour litiges;1;passif;non
+192;Provisions pour garanties données aux clients;1;passif;non
+193;Provisions pour pertes sur marchés à achèvement futur;1;passif;non
+194;Provisions pour pertes de change;1;passif;non
+195;Provisions pour impôts;1;passif;non
+196;Provisions pour pensions et obligations similaires;1;passif;non
+197;Provisions pour restructuration;1;passif;non
+198;Autres provisions pour risques et charges;1;passif;non
+21;Immobilisations incorporelles;2;actif;non
+211;Frais de développement;2;actif;non
+212;Brevets, licences, concessions et droits similaires;2;actif;non
+213;Logiciels et sites internet;2;actif;non
+214;Marques;2;actif;non
+215;Fonds commercial;2;actif;non
+216;Droit au bail;2;actif;non
+217;Investissements de création;2;actif;oui
+218;Autres droits et valeurs incorporels;2;actif;non
+219;Immobilisations incorporelles en cours;2;actif;non
+22;Terrains;2;actif;non
+221;Terrains agricoles et forestiers;2;actif;non
+222;Terrains nus;2;actif;non
+223;Terrains bâtis;2;actif;non
+224;Travaux de mise en valeur des terrains;2;actif;non
+225;Terrains de carrières – tréfonds;2;actif;oui
+226;Terrains aménagés;2;actif;non
+227;Terrains mis en concession;2;actif;oui
+228;Autres terrains;2;actif;non
+229;Aménagements de terrains en cours;2;actif;non
+23;Bâtiments, installations techniques et agencements;2;actif;non
+231;Bâtiments industriels, agricoles, administratifs et commerciaux sur sol propre;2;actif;non
+232;Bâtiments industriels, agricoles, administratifs et commerciaux sur sol d'autrui;2;actif;non
+233;Ouvrages d'infrastructure;2;actif;non
+234;Aménagements, agencements et installations techniques;2;actif;non
+235;Aménagements de bureaux;2;actif;non
+237;Bâtiments industriels, agricoles et commerciaux mis en concession;2;actif;oui
+238;Autres installations et agencements;2;actif;non
+239;Bâtiments et installations en cours;2;actif;non
+24;Matériel, mobilier et actifs biologiques;2;actif;non
+241;Matériel et outillage industriel et commercial;2;actif;non
+242;Matériel et outillage agricole;2;actif;non
+243;Matériel d'emballage récupérable et identifiable;2;actif;non
+244;Matériel et mobilier;2;actif;non
+245;Matériel de transport;2;actif;non
+246;Actifs biologiques;2;actif;non
+247;Agencements, aménagements du matériel et actifs biologiques;2;actif;oui
+248;Autres matériels et mobiliers;2;actif;non
+249;Matériels et actifs biologiques en cours;2;actif;non
+25;Avances et acomptes versés sur immobilisations;2;actif;non
+251;Avances et acomptes versés sur immobilisations incorporelles;2;actif;non
+252;Avances et acomptes versés sur immobilisations corporelles;2;actif;non
+26;Titres de participation;2;actif;non
+261;Titres de participation dans des sociétés sous contrôle exclusif;2;actif;non
+262;Titres de participation dans des sociétés sous contrôle conjoint;2;actif;non
+263;Titres de participation dans des sociétés conférant une influence notable;2;actif;non
+265;Participations dans des organismes professionnels;2;actif;non
+266;Parts dans des groupements d'intérêt économique (GIE);2;actif;non
+268;Autres titres de participation;2;actif;non
+27;Autres immobilisations financières;2;actif;non
+271;Prêts et créances;2;actif;non
+272;Prêts au personnel;2;actif;non
+273;Créances sur l'État;2;actif;non
+274;Titres immobilisés;2;actif;non
+275;Dépôts et cautionnements versés;2;actif;non
+276;Intérêts courus;2;actif;non
+277;Créances rattachées à des participations et avances à des GIE;2;actif;non
+278;Immobilisations financières diverses;2;actif;non
+28;Amortissements;2;actif;non
+281;Amortissements des immobilisations incorporelles;2;actif;non
+282;Amortissements des terrains;2;actif;non
+283;Amortissements des bâtiments, installations techniques et agencements;2;actif;non
+284;Amortissements du matériel, du mobilier et des actifs biologiques;2;actif;non
+29;Dépréciations des immobilisations;2;actif;non
+291;Dépréciations des immobilisations incorporelles;2;actif;non
+292;Dépréciations des terrains;2;actif;non
+293;Dépréciations des bâtiments, installations techniques et agencements;2;actif;non
+294;Dépréciations du matériel, du mobilier et des actifs biologiques;2;actif;non
+295;Dépréciations des avances et acomptes versés sur immobilisations;2;actif;non
+296;Dépréciations des titres de participation;2;actif;non
+297;Dépréciations des autres immobilisations financières;2;actif;non
+31;Marchandises;3;actif;non
+311;Marchandises A;3;actif;oui
+312;Marchandises B;3;actif;oui
+313;Actifs biologiques;3;actif;oui
+318;Marchandises hors activités ordinaires (HAO);3;actif;oui
+32;Matières premières et fournitures liées;3;actif;non
+321;Matières A;3;actif;oui
+322;Matières B;3;actif;oui
+323;Fournitures (A, B);3;actif;oui
+33;Autres approvisionnements;3;actif;non
+331;Matières consommables;3;actif;non
+332;Fournitures d'atelier et d'usine;3;actif;non
+333;Fournitures de magasin;3;actif;non
+334;Fournitures de bureau;3;actif;non
+335;Emballages;3;actif;non
+338;Autres matières;3;actif;non
+34;Produits en cours;3;actif;non
+341;Produits en cours;3;actif;oui
+342;Travaux en cours;3;actif;oui
+343;Produits intermédiaires en cours;3;actif;oui
+344;Produits résiduels en cours;3;actif;oui
+345;Actifs biologiques en cours;3;actif;oui
+35;Services en cours;3;actif;non
+351;Études en cours;3;actif;non
+352;Prestations de services en cours;3;actif;non
+36;Produits finis;3;actif;non
+361;Produits finis A;3;actif;oui
+362;Produits finis B;3;actif;oui
+363;Actifs biologiques;3;actif;oui
+37;Produits intermédiaires et résiduels;3;actif;non
+371;Produits intermédiaires;3;actif;non
+372;Produits résiduels;3;actif;non
+38;Stocks en cours de route, en consignation ou en dépôt;3;actif;non
+381;Marchandises en cours de route;3;actif;oui
+382;Matières premières et fournitures liées en cours de route;3;actif;oui
+383;Autres approvisionnements en cours de route;3;actif;oui
+386;Produits finis en cours de route;3;actif;oui
+387;Stocks en consignation ou en dépôt;3;actif;oui
+388;Stocks provenant d'immobilisations mises hors service ou au rebut;3;actif;oui
+39;Dépréciations des stocks et encours de production;3;actif;non
+391;Dépréciations des stocks de marchandises;3;actif;non
+392;Dépréciations des stocks de matières premières et fournitures liées;3;actif;non
+393;Dépréciations des stocks d'autres approvisionnements;3;actif;non
+394;Dépréciations des productions en cours;3;actif;non
+395;Dépréciations des services en cours;3;actif;non
+396;Dépréciations des stocks de produits finis;3;actif;non
+397;Dépréciations des stocks de produits intermédiaires et résiduels;3;actif;non
+398;Dépréciations des stocks en cours de route, en consignation ou en dépôt;3;actif;non
+40;Fournisseurs et comptes rattachés;4;passif;non
+401;Fournisseurs, dettes en compte;4;passif;non
+402;Fournisseurs, effets à payer;4;passif;non
+404;Fournisseurs, acquisitions courantes d'immobilisations;4;passif;non
+408;Fournisseurs, factures non parvenues;4;passif;non
+409;Fournisseurs débiteurs;4;actif;non
+41;Clients et comptes rattachés;4;actif;non
+411;Clients;4;actif;non
+412;Clients, effets à recevoir en portefeuille;4;actif;non
+413;Clients, chèques, effets et autres valeurs impayés;4;actif;non
+414;Créances sur cessions courantes d'immobilisations;4;actif;non
+415;Clients, effets escomptés non échus;4;actif;non
+416;Créances clients litigieuses ou douteuses;4;actif;non
+418;Clients, produits à recevoir;4;actif;non
+419;Clients créditeurs;4;passif;non
+42;Personnel;4;passif;non
+421;Personnel, avances et acomptes;4;actif;non
+422;Personnel, rémunérations dues;4;passif;non
+423;Personnel, oppositions, saisies-arrêts;4;passif;non
+424;Personnel, œuvres sociales internes;4;passif;non
+425;Représentants du personnel;4;passif;non
+426;Personnel, participation au capital;4;passif;non
+427;Personnel – dépôts;4;passif;non
+428;Personnel, charges à payer et produits à recevoir;4;passif;non
+43;Organismes sociaux;4;passif;non
+431;Sécurité sociale;4;passif;non
+432;Caisses de retraite complémentaire;4;passif;non
+433;Autres organismes sociaux;4;passif;non
+438;Organismes sociaux, charges à payer et produits à recevoir;4;passif;non
+44;État et collectivités publiques;4;passif;non
+441;État, impôt sur les bénéfices;4;passif;non
+442;État, autres impôts et taxes;4;passif;non
+443;État, TVA facturée;4;passif;non
+444;État, TVA due ou crédit de TVA;4;passif;non
+4441;État, TVA due;4;passif;non
+4449;État, crédit de TVA à reporter;4;actif;non
+445;État, TVA récupérable;4;actif;non
+446;État, autres taxes sur le chiffre d'affaires;4;passif;non
+447;État, impôts retenus à la source;4;passif;non
+448;État, charges à payer et produits à recevoir;4;passif;non
+449;État, créances et dettes diverses;4;passif;oui
+45;Organismes internationaux;4;passif;oui
+451;Opérations avec les organismes africains;4;passif;oui
+452;Opérations avec les autres organismes internationaux;4;passif;oui
+458;Organismes internationaux, fonds de dotation et subventions à recevoir;4;actif;oui
+46;Apporteurs, associés et groupe;4;passif;non
+461;Apporteurs, opérations sur le capital;4;actif;non
+462;Associés, comptes courants;4;passif;non
+463;Associés, opérations faites en commun et GIE;4;passif;non
+465;Associés, dividendes à payer;4;passif;non
+466;Groupe, comptes courants;4;passif;non
+467;Apporteurs, restant dû sur capital appelé;4;actif;non
+47;Débiteurs et créditeurs divers;4;passif;non
+471;Débiteurs et créditeurs divers;4;passif;non
+472;Créances et dettes sur titres de placement;4;passif;oui
+474;Compte de répartition périodique des charges et des produits;4;passif;oui
+475;Créances sur travaux non encore facturables;4;actif;oui
+476;Charges constatées d'avance;4;actif;non
+477;Produits constatés d'avance;4;passif;non
+478;Écarts de conversion – actif;4;actif;non
+479;Écarts de conversion – passif;4;passif;non
+48;Créances et dettes hors activités ordinaires (HAO);4;passif;non
+481;Fournisseurs d'investissements;4;passif;non
+482;Fournisseurs d'investissements, effets à payer;4;passif;non
+484;Autres dettes hors activités ordinaires;4;passif;non
+485;Créances sur cessions d'immobilisations;4;actif;non
+488;Autres créances hors activités ordinaires;4;actif;non
+49;Dépréciations et risques provisionnés (tiers);4;actif;non
+490;Dépréciations des comptes fournisseurs;4;actif;non
+491;Dépréciations des comptes clients;4;actif;non
+492;Dépréciations des comptes personnel;4;actif;non
+493;Dépréciations des comptes organismes sociaux;4;actif;non
+494;Dépréciations des comptes État et collectivités publiques;4;actif;non
+495;Dépréciations des comptes organismes internationaux;4;actif;non
+496;Dépréciations des comptes apporteurs, associés et groupe;4;actif;non
+497;Dépréciations des comptes débiteurs divers;4;actif;non
+498;Dépréciations des comptes de créances HAO;4;actif;non
+499;Risques provisionnés;4;passif;non
+50;Titres de placement;5;actif;non
+501;Titres du Trésor et bons de caisse à court terme;5;actif;non
+502;Actions;5;actif;non
+503;Obligations;5;actif;non
+504;Bons de souscription;5;actif;non
+505;Titres négociables hors région;5;actif;oui
+506;Intérêts courus;5;actif;non
+508;Autres titres de placement et créances assimilées;5;actif;non
+51;Valeurs à encaisser;5;actif;non
+511;Effets à encaisser;5;actif;non
+512;Effets à l'encaissement;5;actif;non
+513;Chèques à encaisser;5;actif;non
+514;Chèques à l'encaissement;5;actif;non
+515;Cartes de crédit à encaisser;5;actif;non
+518;Autres valeurs à l'encaissement;5;actif;non
+52;Banques;5;actif;non
+521;Banques locales;5;actif;non
+522;Banques autres États région;5;actif;oui
+523;Banques autres États zone monétaire;5;actif;oui
+524;Banques hors zone monétaire;5;actif;oui
+525;Banques, dépôts à terme;5;actif;non
+526;Banques, intérêts courus;5;actif;non
+53;Établissements financiers et assimilés;5;actif;non
+531;Chèques postaux;5;actif;non
+532;Trésor;5;actif;non
+533;Sociétés de gestion et d'intermédiation (SGI);5;actif;non
+536;Établissements financiers;5;actif;non
+538;Autres organismes financiers;5;actif;non
+54;Instruments de trésorerie;5;actif;non
+541;Options de taux d'intérêt;5;actif;non
+542;Options de taux de change;5;actif;non
+543;Options de taux boursiers;5;actif;non
+544;Instruments de marchés à terme;5;actif;non
+545;Avoirs d'or et autres métaux précieux;5;actif;non
+55;Instruments de monnaie électronique;5;actif;non
+551;Monnaie électronique carte carburant;5;actif;non
+552;Monnaie électronique téléphone portable;5;actif;non
+553;Monnaie électronique carte péage;5;actif;non
+554;Porte-monnaie électronique;5;actif;non
+558;Autres instruments de monnaie électronique;5;actif;non
+56;Banques, crédits de trésorerie et d'escompte;5;passif;non
+561;Crédits de trésorerie;5;passif;non
+564;Escompte de crédits de campagne;5;passif;non
+565;Escompte de crédits ordinaires;5;passif;non
+566;Banques, crédits de trésorerie, intérêts courus;5;passif;non
+57;Caisse;5;actif;non
+571;Caisse siège social;5;actif;non
+5711;Caisse siège social en monnaie nationale;5;actif;non
+5712;Caisse siège social en devises;5;actif;non
+572;Caisse succursale A;5;actif;non
+573;Caisse succursale B;5;actif;non
+58;Régies d'avances, accréditifs et virements internes;5;actif;non
+581;Régies d'avance;5;actif;non
+582;Accréditifs;5;actif;non
+585;Virements de fonds;5;actif;non
+588;Autres virements internes;5;actif;non
+59;Dépréciations et risques provisionnés (trésorerie);5;actif;non
+590;Dépréciations des titres de placement;5;actif;non
+591;Dépréciations des titres et valeurs à encaisser;5;actif;non
+592;Dépréciations des comptes banques;5;actif;non
+593;Dépréciations des comptes établissements financiers et assimilés;5;actif;non
+594;Dépréciations des comptes d'instruments de trésorerie;5;actif;non
+599;Risques provisionnés à caractère financier;5;passif;non
+60;Achats et variations de stocks;6;charge;non
+601;Achats de marchandises;6;charge;non
+602;Achats de matières premières et fournitures liées;6;charge;non
+603;Variations des stocks de biens achetés;6;charge;non
+604;Achats stockés de matières et fournitures consommables;6;charge;non
+605;Autres achats;6;charge;non
+608;Achats d'emballages;6;charge;non
+61;Transports;6;charge;non
+611;Transports sur achats;6;charge;non
+612;Transports sur ventes;6;charge;non
+613;Transports pour le compte de tiers;6;charge;non
+614;Transports du personnel;6;charge;non
+616;Transports de plis;6;charge;non
+618;Autres frais de transport;6;charge;non
+62;Services extérieurs;6;charge;non
+621;Sous-traitance générale;6;charge;non
+622;Locations, charges locatives;6;charge;non
+623;Redevances de location-acquisition;6;charge;non
+624;Entretien, réparations, remise en état et maintenance;6;charge;non
+625;Primes d'assurance;6;charge;non
+626;Études, recherches et documentation;6;charge;non
+627;Publicité, publications, relations publiques;6;charge;non
+628;Frais de télécommunications;6;charge;non
+63;Autres services extérieurs;6;charge;non
+631;Frais bancaires;6;charge;non
+632;Rémunérations d'intermédiaires et de conseils;6;charge;non
+633;Frais de formation du personnel;6;charge;non
+634;Redevances pour brevets, licences, logiciels, concessions et droits similaires;6;charge;non
+635;Cotisations;6;charge;non
+637;Rémunérations de personnel extérieur à l'entité;6;charge;non
+638;Autres charges externes;6;charge;non
+64;Impôts et taxes;6;charge;non
+641;Impôts et taxes directs;6;charge;non
+645;Impôts et taxes indirects;6;charge;non
+646;Droits d'enregistrement;6;charge;non
+647;Pénalités, amendes fiscales;6;charge;non
+648;Autres impôts et taxes;6;charge;non
+65;Autres charges;6;charge;non
+651;Pertes sur créances clients et autres débiteurs;6;charge;non
+652;Quote-part de résultat sur opérations faites en commun;6;charge;oui
+654;Valeurs comptables des cessions courantes d'immobilisations;6;charge;non
+656;Pertes de change sur créances et dettes commerciales;6;charge;non
+657;Pénalités et amendes pénales;6;charge;non
+658;Charges diverses;6;charge;non
+659;Charges pour dépréciations et provisions pour risques à court terme d'exploitation;6;charge;non
+66;Charges de personnel;6;charge;non
+661;Rémunérations directes versées au personnel national;6;charge;non
+662;Rémunérations directes versées au personnel non national;6;charge;non
+663;Indemnités forfaitaires versées au personnel;6;charge;non
+664;Charges sociales;6;charge;non
+666;Rémunérations et charges sociales de l'exploitant individuel;6;charge;non
+667;Rémunération transférée de personnel extérieur;6;charge;oui
+668;Autres charges sociales;6;charge;non
+67;Frais financiers et charges assimilées;6;charge;non
+671;Intérêts des emprunts;6;charge;non
+672;Intérêts dans loyers de location-acquisition;6;charge;non
+673;Escomptes accordés;6;charge;non
+674;Autres intérêts;6;charge;non
+675;Escomptes des effets de commerce;6;charge;non
+676;Pertes de change financières;6;charge;non
+677;Pertes sur titres de placement;6;charge;non
+678;Pertes et charges sur risques financiers;6;charge;oui
+679;Charges pour dépréciations et provisions pour risques à court terme financières;6;charge;non
+68;Dotations aux amortissements;6;charge;non
+681;Dotations aux amortissements d'exploitation;6;charge;non
+687;Dotations aux amortissements à caractère financier;6;charge;non
+69;Dotations aux provisions et aux dépréciations;6;charge;non
+691;Dotations aux provisions et aux dépréciations d'exploitation;6;charge;non
+697;Dotations aux provisions et aux dépréciations financières;6;charge;non
+70;Ventes;7;produit;non
+701;Ventes de marchandises;7;produit;non
+702;Ventes de produits finis;7;produit;non
+703;Ventes de produits intermédiaires;7;produit;non
+704;Ventes de produits résiduels;7;produit;non
+705;Travaux facturés;7;produit;non
+706;Services vendus;7;produit;non
+707;Produits accessoires;7;produit;non
+71;Subventions d'exploitation;7;produit;non
+711;Subventions sur produits à l'exportation;7;produit;non
+712;Subventions sur produits à l'importation;7;produit;non
+713;Subventions sur produits de péréquation;7;produit;oui
+714;Indemnités et subventions d'exploitation;7;produit;non
+718;Autres subventions d'exploitation;7;produit;non
+72;Production immobilisée;7;produit;non
+721;Immobilisations incorporelles;7;produit;non
+722;Immobilisations corporelles;7;produit;non
+724;Production auto-consommée;7;produit;oui
+726;Immobilisations financières;7;produit;non
+73;Variations des stocks de biens et de services produits;7;produit;non
+734;Variations des stocks de produits en cours;7;produit;non
+735;Variations des en-cours de services;7;produit;non
+736;Variations des stocks de produits finis;7;produit;non
+737;Variations des stocks de produits intermédiaires et résiduels;7;produit;non
+75;Autres produits;7;produit;non
+751;Profits sur créances clients et autres débiteurs;7;produit;non
+752;Quote-part de résultat sur opérations faites en commun;7;produit;oui
+754;Produits des cessions courantes d'immobilisations;7;produit;non
+756;Gains de change sur créances et dettes commerciales;7;produit;non
+758;Produits divers;7;produit;non
+759;Reprises de charges pour dépréciations et provisions pour risques à court terme d'exploitation;7;produit;non
+77;Revenus financiers et produits assimilés;7;produit;non
+771;Intérêts de prêts et créances diverses;7;produit;non
+772;Revenus de participations et autres titres immobilisés;7;produit;non
+773;Escomptes obtenus;7;produit;non
+774;Revenus de placement;7;produit;non
+775;Intérêts dans loyers de location-financement;7;produit;oui
+776;Gains de change financiers;7;produit;non
+777;Gains sur cessions de titres de placement;7;produit;non
+778;Gains sur risques financiers;7;produit;oui
+779;Reprises de charges pour dépréciations et provisions pour risques à court terme financières;7;produit;non
+78;Transferts de charges;7;produit;non
+781;Transferts de charges d'exploitation;7;produit;non
+787;Transferts de charges financières;7;produit;non
+79;Reprises de provisions, de dépréciations et autres;7;produit;non
+791;Reprises de provisions et dépréciations d'exploitation;7;produit;non
+797;Reprises de provisions et dépréciations financières;7;produit;non
+798;Reprises d'amortissements;7;produit;non
+799;Reprises de subventions d'investissement;7;produit;non
+81;Valeurs comptables des cessions d'immobilisations;8;charge;non
+811;Immobilisations incorporelles;8;charge;non
+812;Immobilisations corporelles;8;charge;non
+816;Immobilisations financières;8;charge;non
+82;Produits des cessions d'immobilisations;8;produit;non
+821;Immobilisations incorporelles;8;produit;non
+822;Immobilisations corporelles;8;produit;non
+826;Immobilisations financières;8;produit;non
+83;Charges hors activités ordinaires;8;charge;non
+831;Charges HAO constatées;8;charge;non
+834;Pertes sur créances HAO;8;charge;non
+835;Dons et libéralités accordés;8;charge;non
+836;Abandons de créances consentis;8;charge;non
+837;Charges liées aux opérations de restructuration;8;charge;oui
+839;Charges pour dépréciations et provisions pour risques à court terme HAO;8;charge;non
+84;Produits hors activités ordinaires;8;produit;non
+841;Produits HAO constatés;8;produit;non
+845;Dons et libéralités obtenus;8;produit;non
+846;Abandons de créances obtenus;8;produit;non
+848;Transferts de charges HAO;8;produit;non
+849;Reprises de charges pour dépréciations et provisions pour risques à court terme HAO;8;produit;non
+85;Dotations hors activités ordinaires;8;charge;non
+851;Dotations aux provisions réglementées;8;charge;non
+852;Dotations aux amortissements HAO;8;charge;non
+853;Dotations aux dépréciations HAO;8;charge;non
+854;Dotations aux provisions pour risques et charges HAO;8;charge;non
+858;Autres dotations HAO;8;charge;non
+86;Reprises hors activités ordinaires;8;produit;non
+861;Reprises de provisions réglementées;8;produit;non
+862;Reprises d'amortissements HAO;8;produit;non
+863;Reprises de dépréciations HAO;8;produit;non
+864;Reprises de provisions pour risques et charges HAO;8;produit;non
+865;Reprises de subventions d'investissement;8;produit;non
+868;Autres reprises HAO;8;produit;non
+87;Participation des travailleurs;8;charge;non
+871;Participation légale aux bénéfices;8;charge;non
+872;Participation contractuelle aux bénéfices;8;charge;non
+874;Autres participations;8;charge;non
+88;Subventions d'équilibre;8;produit;non
+881;État;8;produit;non
+884;Collectivités publiques;8;produit;non
+886;Groupe;8;produit;non
+888;Autres;8;produit;non
+89;Impôts sur le résultat;8;charge;non
+891;Impôts sur les bénéfices de l'exercice;8;charge;non
+892;Rappel d'impôts sur résultats antérieurs;8;charge;non
+895;Impôt minimum forfaitaire (IMF);8;charge;non
+899;Dégrèvements et annulations d'impôts sur résultats antérieurs;8;charge;oui
+90;Engagements obtenus et engagements accordés;9;hors_bilan;non
+901;Engagements de financement obtenus;9;hors_bilan;non
+902;Engagements de garantie obtenus;9;hors_bilan;non
+903;Engagements réciproques;9;hors_bilan;non
+904;Autres engagements obtenus;9;hors_bilan;non
+905;Engagements de financement accordés;9;hors_bilan;non
+906;Engagements de garantie accordés;9;hors_bilan;non
+907;Engagements réciproques;9;hors_bilan;non
+908;Autres engagements accordés;9;hors_bilan;non
+91;Contreparties des engagements;9;hors_bilan;oui
+92;Comptes réfléchis;9;analytique;oui
+93;Comptes de reclassements;9;analytique;oui
+94;Comptes de coûts;9;analytique;oui
+95;Comptes de stocks;9;analytique;oui
+96;Comptes d'écarts sur coûts préétablis;9;analytique;oui
+97;Comptes de différences de traitement comptable;9;analytique;oui
+98;Comptes de résultats;9;analytique;oui
+99;Comptes de liaisons internes;9;analytique;oui
