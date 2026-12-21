@@ -107,6 +107,11 @@ class Config:
     MAISHAPAY_VERIFY_URL = os.getenv("MAISHAPAY_VERIFY_URL", "")
     SUBSCRIPTION_DAYS = int(os.getenv("SUBSCRIPTION_DAYS", "30"))
 
+    # --- Webhook bancaire -----------------------------------------------------------------
+    # Secret partagé avec le fournisseur : chaque appel est signé en HMAC-SHA256.
+    # Vide = webhook désactivé (réponse 503).
+    BANKING_WEBHOOK_SECRET = os.getenv("BANKING_WEBHOOK_SECRET", "")
+
     # --- Documentation de l'API (/docs) ------------------------------------------------------
     ENABLE_API_DOCS = _bool("ENABLE_API_DOCS", ENVIRONMENT in ("development", "dev", "test"))
 

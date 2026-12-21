@@ -103,3 +103,26 @@ def test_fichier_sain_score_zero():
     _, a, score = run(pd.DataFrame({"amount": [1200.5, 3400.25, 560.75, 980.1, 1500.3],
                                     "date": [f"2026-01-0{i}" for i in range(1, 6)], "vendor": list("ABCDE")}))
     assert a == [] and score == 0
+
+
+# --- Moteur 4 : pic mensuel par fournisseur (repris de feature/audit-ai-2026) ---
+
+def test_pic_mensuel_detecte():
+    mois = [f"2024-{m:02d}-15" for m in range(1, 13)]
+    _, a, _ = run(pd.DataFrame({
+        "vendor": ["A"] * 15,
+        "date": mois + ["2024-03-20", "2024-03-21", "2024-03-22"],
+        "amount": [1000.0] * 12 + [9000.0] * 3,
+    }))
+    pics = [x for x in a if x["type"] == "Pic mensuel anormal"]
+    assert len(pics) == 1
+    assert pics[0]["reference"]["month"] == "2024-03"
+
+
+def test_depenses_mensuelles_regulieres_sans_pic():
+    _, a, _ = run(pd.DataFrame({
+        "vendor": ["A"] * 12,
+        "date": [f"2024-{m:02d}-15" for m in range(1, 13)],
+        "amount": [1000.0 + 50 * m for m in range(12)],
+    }))
+    assert "Pic mensuel anormal" not in types(a)

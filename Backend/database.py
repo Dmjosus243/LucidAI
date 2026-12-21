@@ -5,7 +5,7 @@ import uuid
 
 from sqlalchemy import (
     JSON, Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String,
-    Uuid, create_engine, text,
+    Text, Uuid, create_engine, text,
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
@@ -178,6 +178,136 @@ class Payment(Base):
 
 Index("ix_payments_status", Payment.status)
 
+
+# ---------- MODULE COMPTABLE (repris de feature/audit-ai-2026) ----------
+# Montants en Float et lignes d'écriture en JSON : provisoire, remplacés au Lot 2
+# (Numeric(18,2), table journal_entry_lines, migrations Alembic).
+
+
+class OCRDocument(Base):
+    """Document soumis à l'OCR puis validé par un humain."""
+    __tablename__ = "ocr_documents"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=True, index=True)
+    user_id = Column(Uuid, ForeignKey("profiles.id"), nullable=False)
+    filename = Column(String, nullable=False)
+    status = Column(String, default="pending")  # pending | validated | rejected
+    engine = Column(String, default="transparent")
+    extracted_json = Column(JSON, default=list)
+    validated_json = Column(JSON, nullable=True)
+    confidence = Column(Float, default=0.0)
+    created_at = Column(DateTime, default=utcnow)
+    validated_at = Column(DateTime, nullable=True)
+    validated_by = Column(Uuid, ForeignKey("profiles.id"), nullable=True)
+
+
+class JournalEntry(Base):
+    """Écriture comptable (OCR, rapprochement, prédiction ou saisie manuelle)."""
+    __tablename__ = "journal_entries"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=True, index=True)
+    user_id = Column(Uuid, ForeignKey("profiles.id"), nullable=False)
+    entry_ref = Column(String, nullable=False)
+    date = Column(String, nullable=True)
+    source = Column(String, default="manuel")  # ocr | recon | predicted | manuel
+    confidence = Column(Float, default=0.0)
+    lines = Column(JSON, default=list)
+    status = Column(String, default="pending")  # pending | validated | rejected
+    validated_by = Column(Uuid, ForeignKey("profiles.id"), nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+
+
+class BankAccount(Base):
+    __tablename__ = "bank_accounts"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=True, index=True)
+    bank_code = Column(String, nullable=True)
+    label = Column(String, nullable=True)
+    currency = Column(String, default="CDF")
+    provider = Column(String, default="generic")
+    last_sync_at = Column(DateTime, nullable=True)
+    config = Column(JSON, default=dict)
+    created_at = Column(DateTime, default=utcnow)
+
+
+class BankStatement(Base):
+    __tablename__ = "bank_statements"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=True, index=True)
+    account_id = Column(Uuid, ForeignKey("bank_accounts.id"), nullable=True)
+    date_range = Column(String, nullable=True)
+    source = Column(String, default="upload")
+    raw = Column(JSON, default=list)
+    imported_by = Column(Uuid, ForeignKey("profiles.id"), nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+
+
+class ReconciliationItem(Base):
+    __tablename__ = "reconciliation_items"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=True, index=True)
+    statement_id = Column(Uuid, ForeignKey("bank_statements.id"), nullable=True)
+    statement_line = Column(JSON, default=dict)
+    entry_id = Column(Uuid, ForeignKey("journal_entries.id"), nullable=True)
+    status = Column(String, default="unmatched")  # matched | unmatched | auto
+    confidence = Column(Float, default=0.0)
+    matched_at = Column(DateTime, nullable=True)
+    matched_by = Column(Uuid, ForeignKey("profiles.id"), nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+
+
+class ChatSession(Base):
+    __tablename__ = "chat_sessions"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=True, index=True)
+    user_id = Column(Uuid, ForeignKey("profiles.id"), nullable=False)
+    title = Column(String, default="Nouvelle conversation")
+    created_at = Column(DateTime, default=utcnow)
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    session_id = Column(Uuid, ForeignKey("chat_sessions.id"), nullable=False, index=True)
+    role = Column(String, nullable=False)  # user | assistant
+    content = Column(Text, nullable=False)
+    context = Column(JSON, default=dict)
+    created_at = Column(DateTime, default=utcnow)
+
+
+class WebhookEvent(Base):
+    __tablename__ = "webhook_events"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    event_key = Column(String, unique=True, nullable=True)
+    organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=True, index=True)
+    provider = Column(String, default="generic")
+    event_type = Column(String, nullable=True)
+    payload = Column(JSON, default=dict)
+    status = Column(String, default="received")  # received | processed | failed
+    received_at = Column(DateTime, default=utcnow)
+    processed_at = Column(DateTime, nullable=True)
+
+
+class ChartOfAccount(Base):
+    __tablename__ = "chart_of_accounts"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=False, index=True)
+    account_number = Column(String(20), nullable=False)
+    account_name = Column(String, nullable=False)
+    account_type = Column(String(20))
+    parent_id = Column(Uuid, ForeignKey("chart_of_accounts.id"), nullable=True)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+
 # ---------- INITIALISATION ----------
 
 # Pour PostgreSQL/Supabase on garde du SQL brut idempotent : create_all() fait de
@@ -222,6 +352,53 @@ _PG_DDL = [
         amount INTEGER NOT NULL, currency VARCHAR NOT NULL, status VARCHAR NOT NULL DEFAULT 'pending',
         provider_ref VARCHAR, provider_payload JSON DEFAULT '{}',
         created_at TIMESTAMP DEFAULT now(), updated_at TIMESTAMP DEFAULT now())""",
+    # --- Module comptable : nouvelles tables uniquement (aucune table existante modifiée)
+    """CREATE TABLE IF NOT EXISTS ocr_documents (
+        id UUID PRIMARY KEY, organization_id UUID REFERENCES organizations(id),
+        user_id UUID NOT NULL REFERENCES profiles(id), filename VARCHAR NOT NULL,
+        status VARCHAR DEFAULT 'pending', engine VARCHAR DEFAULT 'transparent',
+        extracted_json JSON DEFAULT '[]', validated_json JSON, confidence FLOAT DEFAULT 0,
+        created_at TIMESTAMP DEFAULT now(), validated_at TIMESTAMP,
+        validated_by UUID REFERENCES profiles(id))""",
+    """CREATE TABLE IF NOT EXISTS journal_entries (
+        id UUID PRIMARY KEY, organization_id UUID REFERENCES organizations(id),
+        user_id UUID NOT NULL REFERENCES profiles(id), entry_ref VARCHAR NOT NULL, date VARCHAR,
+        source VARCHAR DEFAULT 'manuel', confidence FLOAT DEFAULT 0, lines JSON DEFAULT '[]',
+        status VARCHAR DEFAULT 'pending', validated_by UUID REFERENCES profiles(id),
+        created_at TIMESTAMP DEFAULT now())""",
+    """CREATE TABLE IF NOT EXISTS bank_accounts (
+        id UUID PRIMARY KEY, organization_id UUID REFERENCES organizations(id),
+        bank_code VARCHAR, label VARCHAR, currency VARCHAR DEFAULT 'CDF',
+        provider VARCHAR DEFAULT 'generic', last_sync_at TIMESTAMP, config JSON DEFAULT '{}',
+        created_at TIMESTAMP DEFAULT now())""",
+    """CREATE TABLE IF NOT EXISTS bank_statements (
+        id UUID PRIMARY KEY, organization_id UUID REFERENCES organizations(id),
+        account_id UUID REFERENCES bank_accounts(id), date_range VARCHAR,
+        source VARCHAR DEFAULT 'upload', raw JSON DEFAULT '[]',
+        imported_by UUID REFERENCES profiles(id), created_at TIMESTAMP DEFAULT now())""",
+    """CREATE TABLE IF NOT EXISTS reconciliation_items (
+        id UUID PRIMARY KEY, organization_id UUID REFERENCES organizations(id),
+        statement_id UUID REFERENCES bank_statements(id), statement_line JSON DEFAULT '{}',
+        entry_id UUID REFERENCES journal_entries(id), status VARCHAR DEFAULT 'unmatched',
+        confidence FLOAT DEFAULT 0, matched_at TIMESTAMP, matched_by UUID REFERENCES profiles(id),
+        created_at TIMESTAMP DEFAULT now())""",
+    """CREATE TABLE IF NOT EXISTS chat_sessions (
+        id UUID PRIMARY KEY, organization_id UUID REFERENCES organizations(id),
+        user_id UUID NOT NULL REFERENCES profiles(id),
+        title VARCHAR DEFAULT 'Nouvelle conversation', created_at TIMESTAMP DEFAULT now())""",
+    """CREATE TABLE IF NOT EXISTS chat_messages (
+        id UUID PRIMARY KEY, session_id UUID NOT NULL REFERENCES chat_sessions(id),
+        role VARCHAR NOT NULL, content TEXT NOT NULL, context JSON DEFAULT '{}',
+        created_at TIMESTAMP DEFAULT now())""",
+    """CREATE TABLE IF NOT EXISTS webhook_events (
+        id UUID PRIMARY KEY, event_key VARCHAR UNIQUE, organization_id UUID REFERENCES organizations(id),
+        provider VARCHAR DEFAULT 'generic', event_type VARCHAR, payload JSON DEFAULT '{}',
+        status VARCHAR DEFAULT 'received', received_at TIMESTAMP DEFAULT now(), processed_at TIMESTAMP)""",
+    """CREATE TABLE IF NOT EXISTS chart_of_accounts (
+        id UUID PRIMARY KEY, organization_id UUID NOT NULL REFERENCES organizations(id),
+        account_number VARCHAR(20) NOT NULL, account_name VARCHAR NOT NULL, account_type VARCHAR(20),
+        parent_id UUID REFERENCES chart_of_accounts(id), is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMP DEFAULT now())""",
 ]
 
 _PG_MIGRATIONS = [
