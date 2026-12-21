@@ -8,6 +8,7 @@ import {
   getJournalEntries,
   validateOcrDocument,
   rejectOcrDocument,
+  entryAmount,
 } from "../Services/api";
 import type { OCRDocument, OcrLine, JournalEntry } from "../Services/api";
 
@@ -193,9 +194,9 @@ export const DocumentsOCR = () => {
                   <tr key={e.id}>
                     <td className="font-mono text-xs text-cyan-400">{e.entry_ref}</td>
                     <td>{e.date || "-"}</td>
-                    <td>{e.lines?.[0]?.label || "-"}</td>
+                    <td>{e.label || e.lines?.[0]?.label || "-"}</td>
                     <td className="num">
-                      {(e.lines?.[0]?.amount ?? 0).toLocaleString("fr-FR", { minimumFractionDigits: 2 })} CDF
+                      {entryAmount(e).toLocaleString("fr-FR", { minimumFractionDigits: 2 })} {e.currency || "CDF"}
                     </td>
                     <td><span className="badge badge-info">{e.source}</span></td>
                     <td className="num text-gray-400">{(e.confidence * 100).toFixed(0)}%</td>

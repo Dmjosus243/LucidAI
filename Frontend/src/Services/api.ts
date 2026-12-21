@@ -217,16 +217,32 @@ export interface OCRDocument {
   created_at?: string;
 }
 
+/** Format unique d'une ligne d'écriture (identique côté API). */
+export interface JournalLine {
+  account_number: string;
+  debit: number;
+  credit: number;
+  label: string;
+}
+
 export interface JournalEntry {
   id: string;
   entry_ref: string;
   date?: string | null;
+  label?: string | null;
+  journal_code?: string;
+  currency?: string;
   source: string;
   confidence: number;
   status: string;
-  lines: { label: string; amount: number; tax_rate?: number }[];
+  transfer_ref?: string | null;
+  lines: JournalLine[];
   created_at?: string;
 }
+
+/** Montant d'une écriture : total de ses débits. */
+export const entryAmount = (e: { lines?: JournalLine[] }) =>
+  (e.lines ?? []).reduce((total, l) => total + (Number(l.debit) || 0), 0);
 
 export const uploadOcrDocument = async (file: File) => {
   const formData = new FormData();
@@ -241,7 +257,10 @@ export const getOcrDocuments = async () => {
 };
 
 export const validateOcrDocument = async (docId: string, lines: OcrLine[]) => {
-  return api.post<{ ok: boolean; doc_id: string; entries: string[] }>(`/ocr/documents/${docId}/validate`, { lines });
+  return api.post<{ ok: boolean; doc_id: string; entries: string[]; message?: string }>(
+    `/ocr/documents/${docId}/validate`,
+    { lines },
+  );
 };
 
 export const rejectOcrDocument = async (docId: string) => {
@@ -378,24 +397,10 @@ export const getWebhookEvents = async (limit = 100) => {
 // ----------------------------------------------------------------------
 // Feature 3 — Écritures prédictives (journal de caisse)
 // ----------------------------------------------------------------------
-export interface PredictedLine {
-  label: string;
-  account: string;
-  debit?: number | null;
-  credit?: number | null;
-  amount?: number | null;
-}
-
-export interface PredictedEntryItem {
-  id: string;
-  entry_ref: string;
-  date?: string;
-  confidence: number;
+export interface PredictedEntryItem extends JournalEntry {
   category?: string;
   description?: string;
-  lines: PredictedLine[];
   status: "pending" | "validated" | "rejected";
-  created_at?: string;
 }
 
 export interface CashOperationInput {
@@ -403,10 +408,24 @@ export interface CashOperationInput {
   description: string;
   amount: number;
   direction: "in" | "out";
+  currency?: "CDF" | "USD";
+}
+
+export interface CashOperationToClassify {
+  date?: string;
+  description: string;
+  amount: number;
+  direction: "in" | "out";
+  currency: string;
 }
 
 export const predictFromCash = async (operations: CashOperationInput[]) => {
-  return api.post<{ created: PredictedEntryItem[]; count: number }>("/predict/from-cash", { operations });
+  return api.post<{
+    created: PredictedEntryItem[];
+    count: number;
+    a_classer: CashOperationToClassify[];
+    questions_expert: string[];
+  }>("/predict/from-cash", { operations });
 };
 
 export const getPredictions = async () => {
