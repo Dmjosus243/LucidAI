@@ -63,7 +63,10 @@ class Config:
     # --- IA (Google Gemini) -------------------------------------------------------
     LLM_ENABLED = _bool("LLM_ENABLED", True)
     GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
+    # Aucun modèle par défaut : un nom en dur finit toujours par être retiré par Google.
+    # Choisir un modèle STABLE (pas un alias « -latest ») sur
+    # https://ai.google.dev/gemini-api/docs/deprecations
+    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "").strip()
     # Les noms de fournisseurs sont remplacés par des codes avant l'envoi au LLM.
     LLM_PSEUDONYMIZE = _bool("LLM_PSEUDONYMIZE", True)
 
@@ -130,6 +133,10 @@ class Config:
                 problems.append("FRONTEND_URL doit être en https:// en production.")
             if self.LLM_ENABLED and not self.GEMINI_API_KEY:
                 problems.append("LLM_ENABLED=true mais GEMINI_API_KEY est vide.")
+            if self.LLM_ENABLED and not self.GEMINI_MODEL:
+                problems.append("LLM_ENABLED=true mais GEMINI_MODEL est vide (nom d'un modèle Gemini stable).")
+            if self.GEMINI_MODEL.endswith("-latest"):
+                problems.append("GEMINI_MODEL est un alias « -latest » : choisissez un modèle stable versionné.")
             if not self.SMTP_HOST:
                 problems.append("SMTP_HOST est vide : les codes de réinitialisation ne peuvent pas être envoyés.")
         return problems

@@ -12,7 +12,7 @@ from database import get_db, Profile, Organization, OCRDocument, JournalEntry
 from api.dependencies import get_current_user, is_manager_or_above
 from api.audit import log_action
 from config import config
-from engine.ocr_pipeline import OCRUnavailable, build_entries, extract_document
+from engine.ocr_pipeline import OCRUnavailable, extract_document
 
 router = APIRouter(tags=["ocr"])
 
@@ -162,7 +162,7 @@ async def validate_ocr_document(
     if doc.status == "validated":
         raise HTTPException(400, "Document déjà validé")
 
-    org = _require_org(user, db)
+    _require_org(user, db)
     if not req.lines:
         raise HTTPException(400, "Aucune ligne à valider")
 
@@ -184,28 +184,10 @@ async def validate_ocr_document(
             "confidence": line.get("confidence", 1.0),
         })
 
-    entries = build_entries(normalized, source="ocr")
-    created_refs = []
-    for en in entries:
-        entry = JournalEntry(
-            id=uuid.uuid4(),
-            organization_id=org.id,
-            user_id=user.id,
-            entry_ref=en["entry_ref"],
-            date=en["date"],
-            source="ocr",
-            confidence=float(en["confidence"]),
-            lines=[{
-                "label": en["label"],
-                "amount": en["amount"],
-                "tax_rate": en["tax_rate"],
-            }],
-            status="validated",
-            validated_by=user.id,
-        )
-        db.add(entry)
-        created_refs.append(en["entry_ref"])
-
+    # La pièce est validée, mais AUCUNE écriture n'est passée automatiquement : une
+    # ligne OCR n'a ni compte ni sens (débit/crédit). L'écriture se saisit ensuite via
+    # POST /accounting/entries (contrôle des comptes et de l'équilibre).
+    created_refs: list[str] = []
     doc.status = "validated"
     doc.validated_json = normalized
     doc.validated_at = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -215,9 +197,10 @@ async def validate_ocr_document(
     log_action(
         db, str(user.id), "ocr.validate",
         {"filename": doc.filename, "entries": created_refs, "count": len(created_refs)},
-        request.client.host if request.client else None,
+        request.client.host if request and request.client else None,
     )
-    return {"ok": True, "doc_id": str(doc.id), "entries": created_refs}
+    return {"ok": True, "doc_id": str(doc.id), "entries": created_refs,
+            "message": "Pièce validée. Passez l'écriture correspondante dans la saisie comptable."}
 
 
 @router.post("/ocr/documents/{doc_id}/reject")
