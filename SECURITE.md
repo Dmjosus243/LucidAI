@@ -168,6 +168,16 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 3. Exporter le journal d'audit avant toute autre action.
 4. Prévenir les clients concernés si des données ont pu fuiter.
 
+## 7 bis. Webhook bancaire (`POST /api/v1/banking/webhook`)
+
+- Désactivé (503) tant que `BANKING_WEBHOOK_SECRET` est vide.
+- Chaque appel doit porter l'en-tête `X-LucidAI-Signature: sha256=<HMAC-SHA256(secret, corps brut)>` ;
+  sinon 401. Le secret se met dans les variables de l'hébergeur, jamais dans le dépôt.
+- L'organisation est retrouvée par l'identifiant LucidAI du compte bancaire (`account_id`),
+  jamais par son libellé.
+- Le secret est commun à la plateforme : le communiquer uniquement au fournisseur bancaire,
+  et le changer en cas de doute.
+
 ## 8. Reste à faire (prochaines étapes)
 
 - File de tâches dédiée (Redis + RQ/arq) pour les analyses, au lieu des tâches de fond FastAPI.
