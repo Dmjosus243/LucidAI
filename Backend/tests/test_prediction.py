@@ -3,6 +3,9 @@
 Chacune des 12 opérations de référence (100 000 CDF) doit produire EXACTEMENT
 l'écriture attendue en SYSCOHADA révisé. L'ancien moteur proposait 530 / 512 / 60 /
 61 / 64 / 70 et trouvait « ca » dans « location » : tous ces cas échouaient.
+
+Lot 2 : la caisse est suivie par devise, 5711 (CDF) et 5712 (USD), au lieu du 571
+unique du tableau de recette. Écart signalé à l'expert-comptable (QUESTIONS_EXPERT).
 """
 import pytest
 
@@ -30,12 +33,12 @@ def _C(compte):
 
 
 @pytest.mark.parametrize("libelle,sens,debit,credit", [
-    ("Vente comptoir", "in", "571", "701"),
-    ("Loyer du bureau", "out", "622", "571"),
-    ("Location véhicule", "out", "622", "571"),
-    ("Carburant groupe électrogène", "out", "605", "571"),
-    ("Paiement facture fournisseur", "out", "401", "571"),
-    ("Paiement TVA DGI", "out", "444", "571"),
+    ("Vente comptoir", "in", "5711", "701"),
+    ("Loyer du bureau", "out", "622", "5711"),
+    ("Location véhicule", "out", "622", "5711"),
+    ("Carburant groupe électrogène", "out", "605", "5711"),
+    ("Paiement facture fournisseur", "out", "401", "5711"),
+    ("Paiement TVA DGI", "out", "444", "5711"),
 ])
 def test_operation_simple(libelle, sens, debit, credit):
     assert _ecritures(libelle, sens) == [("CA", {_D(debit), _C(credit)})]
@@ -43,21 +46,21 @@ def test_operation_simple(libelle, sens, debit, credit):
 
 def test_achat_fournitures_de_bureau_604_ou_605():
     [(journal, lignes)] = _ecritures("Achat fournitures de bureau", "out")
-    assert journal == "CA" and _C("571") in lignes
+    assert journal == "CA" and _C("5711") in lignes
     [debit] = [ln for ln in lignes if ln[1] == "D"]
     assert debit[0] in ("604", "605")
 
 
 def test_remboursement_pret_debite_un_compte_16():
     [(journal, lignes)] = _ecritures("Remboursement prêt", "out")
-    assert journal == "CA" and _C("571") in lignes
+    assert journal == "CA" and _C("5711") in lignes
     [debit] = [ln for ln in lignes if ln[1] == "D"]
     assert debit[0].startswith("16")
 
 
 def test_apport_du_gerant_credite_101_ou_46():
     [(journal, lignes)] = _ecritures("Apport du gérant", "in")
-    assert journal == "CA" and _D("571") in lignes
+    assert journal == "CA" and _D("5711") in lignes
     [credit] = [ln for ln in lignes if ln[1] == "C"]
     assert credit[0] == "101" or credit[0].startswith("46")
 
@@ -67,7 +70,7 @@ def test_versement_en_banque_passe_par_585(libelle):
     p = predict_op({"description": libelle, "amount": M, "direction": "out"})
     assert [(e["journal_code"], {(ln["account_number"], "D" if ln["debit"] else "C") for ln in e["lines"]})
             for e in p["ecritures"]] == [
-        ("CA", {("585", "D"), ("571", "C")}),
+        ("CA", {("585", "D"), ("5711", "C")}),
         ("BQ", {("521", "D"), ("585", "C")}),
     ]
     refs = {e["transfer_ref"] for e in p["ecritures"]}
@@ -77,7 +80,7 @@ def test_versement_en_banque_passe_par_585(libelle):
 def test_retrait_banque_pour_la_caisse_passe_par_585():
     assert _ecritures("Retrait banque pour alimenter la caisse", "in") == [
         ("BQ", {_D("585"), _C("521")}),
-        ("CA", {_D("571"), _C("585")}),
+        ("CA", {_D("5711"), _C("585")}),
     ]
 
 
@@ -127,3 +130,10 @@ def test_references_uniques():
 def test_devise_conservee():
     p = predict_op({"description": "Vente comptoir", "amount": 50, "direction": "in", "currency": "usd"})
     assert p["currency"] == "USD"
+
+
+def test_caisse_suivie_par_devise():
+    cdf = predict_op({"description": "Vente comptoir", "amount": 50, "direction": "in", "currency": "CDF"})
+    usd = predict_op({"description": "Vente comptoir", "amount": 50, "direction": "in", "currency": "USD"})
+    assert {ln["account_number"] for ln in cdf["ecritures"][0]["lines"]} == {"5711", "701"}
+    assert {ln["account_number"] for ln in usd["ecritures"][0]["lines"]} == {"5712", "701"}

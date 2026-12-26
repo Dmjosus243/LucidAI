@@ -15,6 +15,23 @@ jobs:
     defaults:
       run:
         working-directory: Backend
+    # Base PostgreSQL jetable : migrations dans les deux sens et déclencheurs comptables
+    # (débit = crédit, écritures validées immuables). Accès local sans mot de passe.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: lucidai_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_POSTGRES_URL: postgresql://postgres@localhost:5432/lucidai_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

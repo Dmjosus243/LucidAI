@@ -164,7 +164,7 @@ def test_ecriture_de_caisse_validee_apparait_au_grand_livre(client, make_user):
     assert _get(client, u, "ledger")["accounts"] == []  # pas encore validée
     assert client.post(f"/api/v1/predict/{entry['id']}/validate", headers=u["h"]).status_code == 200
     gl = {a["account_number"]: a for a in _get(client, u, "ledger")["accounts"]}
-    assert gl["571"]["total_debit"] == 100000 and gl["701"]["total_credit"] == 100000
+    assert gl["5711"]["total_debit"] == 100000 and gl["701"]["total_credit"] == 100000
 
 
 def test_operation_a_classer_non_enregistree(client, make_user):
@@ -257,46 +257,7 @@ def test_banque_creditrice_en_tresorerie_passif(client, make_user):
     assert bilan["is_balanced"] is True
 
 
-# ---------------------------------------------------------------- 3. Format unique et migration
-
-def test_migration_des_lignes_reversible(client, make_user):
-    from scripts.migrer_lignes_ecritures import main
-    u = make_user("migration")
-    org_id = uuid.UUID(u["user"]["organization_id"])
-    ancien = [{"label": "Vente", "account": "571", "debit": 1500.0, "credit": None, "amount": 1500.0},
-              {"label": "Vente", "account": "701", "debit": None, "credit": 1500.0, "amount": 1500.0}]
-    ocr = [{"label": "Facture SNEL", "amount": 9000.0, "tax_rate": 16}]
-    with SessionLocal() as db:
-        ids = []
-        for ref, lines in (("ANCIEN-1", ancien), ("OCR-1", ocr)):
-            e = JournalEntry(id=uuid.uuid4(), organization_id=org_id, user_id=uuid.UUID(u["user"]["id"]),
-                             entry_ref=ref, date="2026-11-30", lines=lines, status="validated")
-            db.add(e)
-            ids.append(e.id)
-        db.commit()
-
-    # Avant migration : les deux écritures sont exclues des états et signalées
-    gl = _get(client, u, "ledger")
-    assert gl["accounts"] == [] and {i["entry_ref"] for i in gl["ecritures_ignorees"]} == {"ANCIEN-1", "OCR-1"}
-
-    main([])  # simulation
-    with SessionLocal() as db:
-        assert db.get(JournalEntry, ids[0]).lines == ancien
-
-    main(["--appliquer"])
-    with SessionLocal() as db:
-        assert db.get(JournalEntry, ids[0]).lines == [
-            {"account_number": "571", "debit": 1500.0, "credit": 0.0, "label": "Vente"},
-            {"account_number": "701", "debit": 0.0, "credit": 1500.0, "label": "Vente"}]
-        assert db.get(JournalEntry, ids[1]).lines == ocr  # inconvertible : inchangée
-    gl = _get(client, u, "ledger")
-    assert {a["account_number"] for a in gl["accounts"]} == {"571", "701"}
-    assert [i["entry_ref"] for i in gl["ecritures_ignorees"]] == ["OCR-1"]
-
-    main(["--annuler"])
-    with SessionLocal() as db:
-        assert db.get(JournalEntry, ids[0]).lines == ancien
-
+# ---------------------------------------------------------------- 3. Format unique (migration : test_migrations.py)
 
 def test_validation_ocr_ne_cree_plus_d_ecriture_validee_sans_compte(client, make_user):
     import io
