@@ -220,9 +220,13 @@ export interface OCRDocument {
 /** Format unique d'une ligne d'écriture (identique côté API). */
 export interface JournalLine {
   account_number: string;
+  /** Montants en CDF (devise des états financiers). */
   debit: number;
   credit: number;
   label: string;
+  /** Montants dans la devise de l'écriture, si elle n'est pas en CDF. */
+  debit_devise?: number;
+  credit_devise?: number;
 }
 
 export interface JournalEntry {
@@ -232,8 +236,11 @@ export interface JournalEntry {
   label?: string | null;
   journal_code?: string;
   currency?: string;
+  /** CDF pour 1 unité de devise (1 pour une écriture en CDF). */
+  exchange_rate?: number;
   source: string;
   confidence: number;
+  /** pending | validated | rejected | a_corriger */
   status: string;
   transfer_ref?: string | null;
   lines: JournalLine[];

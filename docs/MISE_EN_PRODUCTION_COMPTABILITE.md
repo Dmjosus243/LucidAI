@@ -1,4 +1,4 @@
-# Mise en production du module comptable (Lot 1)
+# Mise en production du module comptable (Lots 1 et 2)
 
 À faire **dans cet ordre**, d'abord sur une copie de la base de production, puis en production.
 
@@ -8,6 +8,28 @@
 |---|---|
 | `GEMINI_MODEL` | Nom d'un modèle Gemini **stable** (pas d'alias `-latest`). Vérifier qu'il n'est pas retiré : https://ai.google.dev/gemini-api/docs/deprecations. Au 21/12/2026 : `gemini-3.8-flash`. Sans cette variable, l'IA est désactivée et, en production, le serveur refuse de démarrer si `LLM_ENABLED=true`. |
 | `BANKING_WEBHOOK_SECRET` | Voir SECURITE.md § 7 bis. |
+| `DATABASE_MIGRATIONS_URL` | Connexion **directe** à PostgreSQL (Supabase : port 5432, hôte `db.xxxxx.supabase.co`), utilisée par Alembic uniquement. Le pooler en mode transaction (port 6543) gère mal le DDL. Vide = `DATABASE_URL`. |
+
+## 1 bis. Schéma de la base : Alembic
+
+Le schéma est géré par Alembic (`Backend/migrations/versions`). **En production, le
+serveur n'applique jamais de migration au démarrage** : il refuse de démarrer tant que
+la base n'est pas à la dernière version. Les migrations se lancent à la main, dans
+l'ordre des sections 2 et 3 ci-dessous, **après une sauvegarde complète de la base**
+(Supabase : sauvegarde à la demande, ou `pg_dump`), et d'abord sur une copie.
+
+- `0001` reprend la base actuelle (créée par l'ancien `init_db`) sans rien perdre : une
+  table présente reçoit seulement ses colonnes manquantes.
+- `0002` crée ou complète les tables du module comptable (Lots 0 et 1).
+- `0003` convertit les lignes d'écriture JSON vers la table `journal_entry_lines`
+  (montants Numeric(18,2)), les dates texte vers DATE, et pose les déclencheurs
+  « écriture validée immuable » et « débit = crédit à la validation ».
+
+```
+cd Backend
+alembic current      # vide sur une base jamais migrée
+alembic upgrade 0002
+```
 
 ## 2. Plan de comptes des organisations existantes
 
@@ -20,19 +42,28 @@ python -m scripts.charger_plan_comptable              # simulation
 python -m scripts.charger_plan_comptable --appliquer
 ```
 
-## 3. Lignes d'écriture au format unique
+## 3. Lignes d'écriture en table (migration 0003)
+
+Une fois le plan de comptes chargé (section 2 : la conversion relie chaque ligne à un
+compte du plan de l'organisation) :
 
 ```
 cd Backend
-python -m scripts.migrer_lignes_ecritures              # simulation : liste ce qui serait converti
-python -m scripts.migrer_lignes_ecritures --appliquer  # sauvegarde puis conversion
-python -m scripts.migrer_lignes_ecritures --annuler    # retour arrière si besoin
+alembic upgrade head      # conversion, après sauvegarde
+alembic downgrade 0002    # retour arrière si besoin : lignes JSON et dates restaurées à l'identique
 ```
 
-- Les écritures listées « à corriger à la main » (sans compte, déséquilibrées, ou sur un
-  compte absent du plan comme 530 ou 512) restent **hors des états financiers** : elles
-  apparaissent dans `ecritures_ignorees` de chaque état jusqu'à leur correction.
-- Les numéros de compte ne sont jamais remplacés automatiquement : un comptable décide.
+- Avant toute modification, 0003 vérifie les dates : une date illisible **arrête la
+  migration sans rien changer** et liste les écritures concernées. Les corriger à la
+  main (aucune date n'est devinée), puis relancer.
+- Chaque écriture est copiée telle quelle dans `journal_entries_archive_lot1` avant
+  conversion ; le retour arrière la restaure depuis cette copie.
+- Une écriture inconvertible (sans compte, déséquilibrée, ou sur un compte absent du plan
+  comme 530 ou 512) passe au statut `a_corriger` : elle reste **hors des états
+  financiers** et apparaît dans `ecritures_ignorees`. Un comptable la ressaisit ; les
+  numéros de compte ne sont jamais remplacés automatiquement.
+- Les écritures en USD exigent le taux du jour de l'organisation
+  (`POST /api/v1/accounting/exchange-rates`, source citée, par exemple le taux BCC).
 
 ## 4. Contrôles après déploiement
 
