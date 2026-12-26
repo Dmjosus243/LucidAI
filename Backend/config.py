@@ -50,6 +50,9 @@ class Config:
 
     # --- Base de données ------------------------------------------------------
     DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR / 'lucidai.db'}")
+    # Connexion DIRECTE pour les migrations (le pooler Supabase en mode transaction gère mal
+    # le DDL). Vide = DATABASE_URL.
+    DATABASE_MIGRATIONS_URL = os.getenv("DATABASE_MIGRATIONS_URL", "")
 
     # --- Stockage des fichiers (hors du dépôt Git) ------------------------------
     DATA_DIR = Path(os.getenv("DATA_DIR", str(BASE_DIR / "data"))).resolve()

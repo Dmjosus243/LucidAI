@@ -1,0 +1,1 @@
+"""Migrations Alembic de LucidAI."""
