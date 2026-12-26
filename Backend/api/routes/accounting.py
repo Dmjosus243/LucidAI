@@ -5,6 +5,7 @@ super_admin peut en préciser une autre (paramètre organization_id). Un autre
 utilisateur qui en précise une différente de la sienne reçoit 404.
 """
 import uuid
+from datetime import date as Date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -12,10 +13,11 @@ from sqlalchemy.orm import Session
 
 from api.audit import log_action
 from api.dependencies import client_ip, get_current_user, is_super_admin, require_manager_or_above
-from database import ChartOfAccount, Organization, Profile, get_db
+from database import ChartOfAccount, ExchangeRate, Organization, Profile, get_db
 from engine.accounting import (
     check_transfers, get_balance_sheet, get_income_statement, get_journal, get_ledger, get_trial_balance,
 )
+from engine.ecritures import DEVISE_COMPTABLE, DEVISES, EcritureInvalide, to_taux
 from services.ecritures_service import (
     creer_ecriture, ecriture_de_l_organisation, rejeter_ecriture, serialiser, valider_ecriture,
 )
@@ -152,3 +154,55 @@ def reject_entry(entry_id: uuid.UUID, request: Request, org_id: uuid.UUID = Depe
     log_action(db, user.id, "accounting.entry_reject", {"entry_ref": entry.entry_ref},
                client_ip(request), org_id)
     return serialiser(entry)
+
+
+# ---------- Taux de change (saisis par l'organisation) ----------
+
+class TauxIn(BaseModel):
+    rate_date: Date
+    currency: str = Field(min_length=3, max_length=3)
+    rate: float | str = Field(description="CDF pour 1 unité de devise")
+    source: str = Field(min_length=2, max_length=120, description="Ex. : taux indicatif BCC du jour")
+
+
+def _taux_json(t: ExchangeRate) -> dict:
+    return {"id": str(t.id), "rate_date": t.rate_date.isoformat(), "currency": t.currency,
+            "rate": str(t.rate), "source": t.source,
+            "created_at": t.created_at.isoformat() if t.created_at else None}
+
+
+@router.get("/exchange-rates")
+def list_rates(org_id: uuid.UUID = Depends(organisation_cible), db: Session = Depends(get_db),
+               currency: str | None = Query(None, max_length=3), limit: int = Query(100, ge=1, le=1000)):
+    q = db.query(ExchangeRate).filter(ExchangeRate.organization_id == org_id)
+    if currency:
+        q = q.filter(ExchangeRate.currency == currency.upper())
+    return [_taux_json(t) for t in q.order_by(ExchangeRate.rate_date.desc()).limit(limit).all()]
+
+
+@router.post("/exchange-rates", status_code=201)
+def create_rate(req: TauxIn, request: Request, org_id: uuid.UUID = Depends(organisation_cible),
+                db: Session = Depends(get_db), user: Profile = Depends(get_current_user)):
+    """Enregistre le taux du jour. Un taux enregistré n'est pas modifiable (409) : les
+    écritures déjà converties en dépendent."""
+    require_manager_or_above(user)
+    devise = req.currency.upper()
+    if devise == DEVISE_COMPTABLE or devise not in DEVISES:
+        raise HTTPException(422, f"Devise de taux non prise en charge : {devise}")
+    try:
+        taux = to_taux(req.rate)
+    except EcritureInvalide as e:
+        raise HTTPException(422, str(e))
+    existe = db.query(ExchangeRate).filter(ExchangeRate.organization_id == org_id,
+                                           ExchangeRate.currency == devise,
+                                           ExchangeRate.rate_date == req.rate_date).first()
+    if existe:
+        raise HTTPException(409, f"Un taux {devise} existe déjà pour le {req.rate_date.isoformat()}")
+    t = ExchangeRate(id=uuid.uuid4(), organization_id=org_id, rate_date=req.rate_date, currency=devise,
+                     rate=taux, source=req.source.strip(), created_by=user.id)
+    db.add(t)
+    db.commit()
+    log_action(db, user.id, "accounting.rate_create",
+               {"currency": devise, "rate_date": req.rate_date.isoformat(), "rate": str(taux)},
+               client_ip(request), org_id)
+    return _taux_json(t)
