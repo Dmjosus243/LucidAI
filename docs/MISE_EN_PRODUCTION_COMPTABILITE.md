@@ -62,10 +62,27 @@ alembic downgrade 0002    # retour arrière si besoin : lignes JSON et dates res
   comme 530 ou 512) passe au statut `a_corriger` : elle reste **hors des états
   financiers** et apparaît dans `ecritures_ignorees`. Un comptable la ressaisit ; les
   numéros de compte ne sont jamais remplacés automatiquement.
+- `0004` crée les journaux CA, BQ, AC, VE, OD de chaque organisation, les exercices et
+  périodes mensuelles, et **numérote les écritures déjà validées** (par journal et par
+  exercice, dans l'ordre des dates). Une écriture validée sans date ne peut pas être
+  numérotée : elle passe en `a_corriger` (statut d'origine archivé, restauré par
+  `alembic downgrade 0003`). L'utilisateur des migrations doit être propriétaire des
+  tables (la migration suspend un instant le déclencheur d'immuabilité).
 - Les écritures en USD exigent le taux du jour de l'organisation
   (`POST /api/v1/accounting/exchange-rates`, source citée, par exemple le taux BCC).
 
-## 4. Contrôles après déploiement
+## 4. Règles de saisie à partir du Lot 2b
+
+- Numéro définitif (`CA-2026-000123`) attribué **à la validation**, continu par journal
+  et par exercice (année civile).
+- Une écriture validée n'est jamais modifiée ni supprimée : on la **contre-passe**
+  (`POST /accounting/entries/{id}/reverse`, motif obligatoire), puis on saisit la bonne.
+- Un gestionnaire ferme une période mensuelle (`POST /accounting/periods/{id}/close`),
+  refusé s'il y reste des écritures en attente. Période fermée : saisie, validation,
+  rejet et suppression renvoient 409. Seul un administrateur rouvre, avec un motif
+  inscrit au journal d'audit.
+
+## 5. Contrôles après déploiement
 
 - `GET /api/v1/accounting/balance` : `is_balanced` doit être `true`.
 - `GET /api/v1/accounting/transfers/check` : `est_solde` doit être `true` à chaque arrêté.

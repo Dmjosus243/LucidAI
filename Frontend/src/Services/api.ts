@@ -243,6 +243,12 @@ export interface JournalEntry {
   /** pending | validated | rejected | a_corriger */
   status: string;
   transfer_ref?: string | null;
+  /** Numéro définitif attribué à la validation (ex. CA-2026-000123). */
+  numero?: string | null;
+  /** Contre-passation : id de l'écriture annulée. */
+  reverses_id?: string | null;
+  /** Numéro de la contre-passation qui annule cette écriture. */
+  reversed_by?: string | null;
   lines: JournalLine[];
   created_at?: string;
 }
