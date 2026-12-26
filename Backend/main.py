@@ -9,7 +9,7 @@ from slowapi.errors import RateLimitExceeded
 
 from api.ratelimit import limiter
 from api.routes import (
-    accounting, admin, analysis, auth, banking, billing, chat, ocr, predict, recon, reports, upload,
+    accounting, admin, analysis, auth, banking, billing, caisse, chat, ocr, predict, recon, reports, upload,
 )
 from config import config
 from database import init_db
@@ -85,7 +85,8 @@ app.add_middleware(
     max_age=600,
 )
 
-for module in (auth, admin, upload, analysis, reports, billing, ocr, recon, chat, banking, predict, accounting):
+for module in (auth, admin, upload, analysis, reports, billing, ocr, recon, chat, banking, predict, accounting,
+               caisse):
     app.include_router(module.router, prefix="/api/v1")
 
 
