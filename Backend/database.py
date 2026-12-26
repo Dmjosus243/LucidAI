@@ -8,7 +8,7 @@ from sqlalchemy import (
     JSON, Boolean, CheckConstraint, Column, Date, DateTime, Float, ForeignKey, Index, Integer, Numeric,
     String, Text, UniqueConstraint, Uuid, create_engine, text,
 )
-from sqlalchemy.orm import declarative_base, relationship, sessionmaker
+from sqlalchemy.orm import backref, declarative_base, relationship, sessionmaker
 
 from config import config
 
@@ -225,8 +225,14 @@ class JournalEntry(Base):
     validated_at = Column(DateTime, nullable=True)
     # Les deux écritures d'un virement de fonds (compte 585) partagent cette référence
     transfer_ref = Column(String, nullable=True, index=True)
+    # Numéro définitif, attribué à la validation : CA-2026-000123 (continu, sans trou)
+    numero = Column(String(20), nullable=True)
+    # Contre-passation : pointe vers l'écriture validée qu'elle annule
+    reverses_id = Column(Uuid, ForeignKey("journal_entries.id"), nullable=True)
     created_at = Column(DateTime, default=utcnow)
 
+    reverses = relationship("JournalEntry", remote_side=[id], foreign_keys=[reverses_id],
+                            backref=backref("reversed_by", uselist=False))
     lines = relationship("JournalEntryLine", back_populates="entry", order_by="JournalEntryLine.line_no",
                          cascade="all, delete-orphan", lazy="selectin")
 
@@ -255,6 +261,65 @@ class JournalEntryLine(Base):
             name="ck_ligne_debit_ou_credit"),
         UniqueConstraint("entry_id", "line_no", name="uq_ligne_numero"),
     )
+
+
+class Journal(Base):
+    """Journal comptable de l'organisation : CA, BQ, AC, VE, OD."""
+    __tablename__ = "journals"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=False)
+    code = Column(String(4), nullable=False)
+    name = Column(String(80), nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("organization_id", "code", name="uq_journal_org_code"),)
+
+
+class JournalSequence(Base):
+    """Dernier numéro attribué, par organisation, journal et exercice."""
+    __tablename__ = "journal_sequences"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=False)
+    journal_code = Column(String(4), nullable=False)
+    year = Column(Integer, nullable=False)
+    last_number = Column(Integer, nullable=False, default=0)
+
+    __table_args__ = (
+        UniqueConstraint("organization_id", "journal_code", "year", name="uq_sequence_org_journal_annee"),
+    )
+
+
+class FiscalYear(Base):
+    """Exercice comptable (année civile)."""
+    __tablename__ = "fiscal_years"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=False)
+    year = Column(Integer, nullable=False)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    status = Column(String(10), nullable=False, default="open")
+    created_at = Column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("organization_id", "year", name="uq_exercice_org_annee"),)
+
+
+class AccountingPeriod(Base):
+    """Période mensuelle. Fermée : aucune création, modification ni suppression d'écriture."""
+    __tablename__ = "accounting_periods"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=False)
+    fiscal_year_id = Column(Uuid, ForeignKey("fiscal_years.id"), nullable=False)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    status = Column(String(10), nullable=False, default="open")  # open | closed
+    closed_by = Column(Uuid, ForeignKey("profiles.id"), nullable=True)
+    closed_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (UniqueConstraint("organization_id", "start_date", name="uq_periode_org_debut"),)
 
 
 class ExchangeRate(Base):
