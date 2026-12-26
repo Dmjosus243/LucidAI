@@ -111,7 +111,7 @@ def test_ecriture_sur_compte_inactif_refusee_422(client, make_user):
 
 def test_compte_desactive_apres_saisie_bloque_la_validation(client, make_user):
     u = make_user("desactive")
-    e = _ecrire(client, u, [("624", 100, 0), ("571", 0, 100)], valider=False)
+    e = _ecrire(client, u, [("624", 100, 0), ("521", 0, 100)], valider=False)
     with SessionLocal() as db:
         db.query(ChartOfAccount).filter_by(organization_id=uuid.UUID(u["user"]["organization_id"]),
                                            account_number="624").one().is_active = False
@@ -176,6 +176,8 @@ def test_operation_a_classer_non_enregistree(client, make_user):
 
 def test_virement_caisse_banque_par_585_et_controle(client, make_user):
     u = make_user("virement")
+    # Caisse approvisionnée d'abord : une caisse ne peut pas devenir créditrice (Lot 2c)
+    _ecrire(client, u, [("5711", 250000, 0), ("701", 0, 250000)], journal="CA", valider=False)
     r = client.post("/api/v1/predict/from-cash", headers=u["h"], json={"operations": [
         {"date": "2026-12-03", "description": "Versement espèces à la banque", "amount": 250000,
          "direction": "out"}]}).json()

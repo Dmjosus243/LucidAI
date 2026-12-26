@@ -139,7 +139,7 @@ def test_taux_unique_par_jour_et_isole_par_organisation(client, make_user):
 def test_base_de_test_a_jour_apres_init_db():
     from database import version_base
     actuelle, head = version_base()
-    assert actuelle == head == "0004"
+    assert actuelle == head == "0005"
 
 
 def test_production_refuse_de_demarrer_si_la_base_n_est_pas_a_jour(monkeypatch):
