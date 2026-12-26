@@ -82,6 +82,20 @@ alembic downgrade 0002    # retour arrière si besoin : lignes JSON et dates res
   rejet et suppression renvoient 409. Seul un administrateur rouvre, avec un motif
   inscrit au journal d'audit.
 
+## 4 bis. Caisse (Lot 2c)
+
+- Caisse par devise : 5711 uniquement dans des écritures en CDF, 5712 uniquement en USD.
+- Une sortie qui rendrait la caisse créditrice, à sa date ou à une date ultérieure, est
+  refusée (422). Les écritures en attente comptent : l'argent est déjà sorti.
+- Billetage (`POST /api/v1/cash/counts`) : comptage par coupure, comparé au solde
+  théorique de fin de journée. Un écart crée une écriture **en attente** (manquant
+  658 / 571x, excédent 571x / 758), qu'un gestionnaire valide.
+- Les coupures acceptées sont dans `Backend/referentiels/coupures.csv` : **à vérifier**
+  par l'organisation (coupures en circulation et acceptées).
+- Après la migration 0005 : `GET /api/v1/cash/balance` ne doit afficher aucun solde
+  négatif. Une caisse déjà créditrice dans les données existantes bloquera toute
+  nouvelle sortie : la régulariser d'abord.
+
 ## 5. Contrôles après déploiement
 
 - `GET /api/v1/accounting/balance` : `is_balanced` doit être `true`.
