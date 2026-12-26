@@ -2,10 +2,11 @@ import datetime
 import logging
 import time
 import uuid
+from pathlib import Path
 
 from sqlalchemy import (
-    JSON, Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String,
-    Text, UniqueConstraint, Uuid, create_engine, text,
+    JSON, Boolean, CheckConstraint, Column, Date, DateTime, Float, ForeignKey, Index, Integer, Numeric,
+    String, Text, UniqueConstraint, Uuid, create_engine, text,
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
@@ -179,9 +180,9 @@ class Payment(Base):
 Index("ix_payments_status", Payment.status)
 
 
-# ---------- MODULE COMPTABLE (repris de feature/audit-ai-2026) ----------
-# Montants en Float et lignes d'écriture en JSON : provisoire, remplacés au Lot 2
-# (Numeric(18,2), table journal_entry_lines, migrations Alembic).
+# ---------- MODULE COMPTABLE ----------
+# Le schéma est géré par Alembic (migrations/versions) : toute modification d'un
+# modèle ci-dessous exige une migration.
 
 
 class OCRDocument(Base):
@@ -203,27 +204,76 @@ class OCRDocument(Base):
 
 
 class JournalEntry(Base):
-    """Écriture comptable (OCR, rapprochement, prédiction ou saisie manuelle)."""
+    """Écriture comptable. Ses lignes sont dans journal_entry_lines (montants en CDF)."""
     __tablename__ = "journal_entries"
 
     id = Column(Uuid, primary_key=True, default=uuid.uuid4)
     organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=True, index=True)
     user_id = Column(Uuid, ForeignKey("profiles.id"), nullable=False)
     entry_ref = Column(String, nullable=False)
-    date = Column(String, nullable=True)
-    source = Column(String, default="manuel")  # ocr | recon | predicted | manuel
-    confidence = Column(Float, default=0.0)
-    # Lignes : [{"account_number", "debit", "credit", "label"}] (format unique, voir engine/ecritures.py)
-    lines = Column(JSON, default=list)
-    status = Column(String, default="pending")  # pending | validated | rejected
-    validated_by = Column(Uuid, ForeignKey("profiles.id"), nullable=True)
+    date = Column(Date, nullable=True, index=True)
     label = Column(String, nullable=True)
     journal_code = Column(String(4), default="OD")  # CA | BQ | AC | VE | OD
+    # Devise de saisie et taux vers le CDF (1 pour le CDF). Les lignes sont en CDF.
     currency = Column(String(3), default="CDF")
+    exchange_rate = Column(Numeric(18, 6), nullable=False, default=1)
+    source = Column(String, default="manuel")  # ocr | recon | predicted | manuel
+    confidence = Column(Float, default=0.0)
+    # pending | validated | rejected | a_corriger (écriture ancienne inconvertible)
+    status = Column(String, default="pending")
+    validated_by = Column(Uuid, ForeignKey("profiles.id"), nullable=True)
+    validated_at = Column(DateTime, nullable=True)
     # Les deux écritures d'un virement de fonds (compte 585) partagent cette référence
     transfer_ref = Column(String, nullable=True, index=True)
-    validated_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=utcnow)
+
+    lines = relationship("JournalEntryLine", back_populates="entry", order_by="JournalEntryLine.line_no",
+                         cascade="all, delete-orphan", lazy="selectin")
+
+
+class JournalEntryLine(Base):
+    """Ligne d'écriture : débit OU crédit, en CDF (Numeric, jamais float)."""
+    __tablename__ = "journal_entry_lines"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    entry_id = Column(Uuid, ForeignKey("journal_entries.id", ondelete="CASCADE"), nullable=False, index=True)
+    line_no = Column(Integer, nullable=False)
+    account_id = Column(Uuid, ForeignKey("chart_of_accounts.id"), nullable=False, index=True)
+    label = Column(String(200), nullable=False, default="")
+    debit = Column(Numeric(18, 2), nullable=False, default=0)
+    credit = Column(Numeric(18, 2), nullable=False, default=0)
+    # Montants dans la devise de l'écriture (NULL si l'écriture est en CDF)
+    debit_devise = Column(Numeric(18, 2), nullable=True)
+    credit_devise = Column(Numeric(18, 2), nullable=True)
+
+    entry = relationship("JournalEntry", back_populates="lines")
+    account = relationship("ChartOfAccount", lazy="joined")
+
+    __table_args__ = (
+        CheckConstraint(
+            "debit >= 0 AND credit >= 0 AND ((debit > 0 AND credit = 0) OR (credit > 0 AND debit = 0))",
+            name="ck_ligne_debit_ou_credit"),
+        UniqueConstraint("entry_id", "line_no", name="uq_ligne_numero"),
+    )
+
+
+class ExchangeRate(Base):
+    """Taux de change saisi par l'organisation : 1 unité de devise = `rate` CDF."""
+    __tablename__ = "exchange_rates"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=False)
+    rate_date = Column(Date, nullable=False)
+    currency = Column(String(3), nullable=False)
+    rate = Column(Numeric(18, 6), nullable=False)
+    source = Column(String(120), nullable=False)
+    created_by = Column(Uuid, ForeignKey("profiles.id"), nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("organization_id", "rate_date", "currency", name="uq_taux_org_date_devise"),
+        CheckConstraint("rate > 0", name="ck_taux_positif"),
+    )
 
 
 class BankAccount(Base):
@@ -319,162 +369,56 @@ class ChartOfAccount(Base):
 
 # ---------- INITIALISATION ----------
 
-# Pour PostgreSQL/Supabase on garde du SQL brut idempotent : create_all() fait de
-# l'introspection très lente sur le pooler Supabase. La cible à terme est Alembic.
-_PG_DDL = [
-    """CREATE TABLE IF NOT EXISTS organizations (
-        id UUID PRIMARY KEY, name VARCHAR NOT NULL,
-        subscription_tier VARCHAR DEFAULT 'free', subscription_status VARCHAR DEFAULT 'inactive',
-        subscription_expires_at TIMESTAMP,
-        stripe_customer_id VARCHAR, stripe_subscription_id VARCHAR,
-        created_at TIMESTAMP DEFAULT now())""",
-    """CREATE TABLE IF NOT EXISTS profiles (
-        id UUID PRIMARY KEY, organization_id UUID REFERENCES organizations(id),
-        email VARCHAR UNIQUE NOT NULL, hashed_password VARCHAR NOT NULL, full_name VARCHAR,
-        role VARCHAR DEFAULT 'auditor', is_active BOOLEAN DEFAULT TRUE,
-        token_version INTEGER NOT NULL DEFAULT 0,
-        invited_by UUID REFERENCES profiles(id), created_at TIMESTAMP DEFAULT now())""",
-    """CREATE TABLE IF NOT EXISTS uploads (
-        id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES profiles(id),
-        organization_id UUID REFERENCES organizations(id), filename VARCHAR NOT NULL,
-        storage_path VARCHAR NOT NULL, size_bytes INTEGER DEFAULT 0, sha256 VARCHAR,
-        rows INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT now(), consumed BOOLEAN DEFAULT FALSE)""",
-    """CREATE TABLE IF NOT EXISTS analyses (
-        id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES profiles(id),
-        organization_id UUID REFERENCES organizations(id), file_id VARCHAR, filename VARCHAR,
-        file_sha256 VARCHAR, status VARCHAR DEFAULT 'pending', risk_score FLOAT DEFAULT 0,
-        anomalies JSON DEFAULT '[]', data_quality JSON DEFAULT '[]', llm_status VARCHAR DEFAULT '',
-        engine_version VARCHAR DEFAULT '', error_message VARCHAR DEFAULT '',
-        report_path VARCHAR DEFAULT '', created_at TIMESTAMP DEFAULT now(), completed_at TIMESTAMP)""",
-    """CREATE TABLE IF NOT EXISTS audit_logs (
-        id UUID PRIMARY KEY, user_id UUID REFERENCES profiles(id), organization_id UUID,
-        action VARCHAR NOT NULL, details JSON DEFAULT '{}', ip_address VARCHAR,
-        created_at TIMESTAMP DEFAULT now())""",
-    """CREATE TABLE IF NOT EXISTS password_resets (
-        id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES profiles(id),
-        otp VARCHAR NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
-        expires_at TIMESTAMP NOT NULL, used BOOLEAN DEFAULT FALSE, created_at TIMESTAMP DEFAULT now())""",
-    """CREATE TABLE IF NOT EXISTS payments (
-        id UUID PRIMARY KEY, reference VARCHAR UNIQUE NOT NULL,
-        organization_id UUID NOT NULL REFERENCES organizations(id),
-        user_id UUID NOT NULL REFERENCES profiles(id), plan VARCHAR NOT NULL,
-        amount INTEGER NOT NULL, currency VARCHAR NOT NULL, status VARCHAR NOT NULL DEFAULT 'pending',
-        provider_ref VARCHAR, provider_payload JSON DEFAULT '{}',
-        created_at TIMESTAMP DEFAULT now(), updated_at TIMESTAMP DEFAULT now())""",
-    # --- Module comptable : nouvelles tables uniquement (aucune table existante modifiée)
-    """CREATE TABLE IF NOT EXISTS ocr_documents (
-        id UUID PRIMARY KEY, organization_id UUID REFERENCES organizations(id),
-        user_id UUID NOT NULL REFERENCES profiles(id), filename VARCHAR NOT NULL,
-        status VARCHAR DEFAULT 'pending', engine VARCHAR DEFAULT 'transparent',
-        extracted_json JSON DEFAULT '[]', validated_json JSON, confidence FLOAT DEFAULT 0,
-        created_at TIMESTAMP DEFAULT now(), validated_at TIMESTAMP,
-        validated_by UUID REFERENCES profiles(id))""",
-    """CREATE TABLE IF NOT EXISTS journal_entries (
-        id UUID PRIMARY KEY, organization_id UUID REFERENCES organizations(id),
-        user_id UUID NOT NULL REFERENCES profiles(id), entry_ref VARCHAR NOT NULL, date VARCHAR,
-        source VARCHAR DEFAULT 'manuel', confidence FLOAT DEFAULT 0, lines JSON DEFAULT '[]',
-        status VARCHAR DEFAULT 'pending', validated_by UUID REFERENCES profiles(id),
-        label VARCHAR, journal_code VARCHAR(4) DEFAULT 'OD', currency VARCHAR(3) DEFAULT 'CDF',
-        transfer_ref VARCHAR, validated_at TIMESTAMP,
-        created_at TIMESTAMP DEFAULT now())""",
-    """CREATE TABLE IF NOT EXISTS bank_accounts (
-        id UUID PRIMARY KEY, organization_id UUID REFERENCES organizations(id),
-        bank_code VARCHAR, label VARCHAR, currency VARCHAR DEFAULT 'CDF',
-        provider VARCHAR DEFAULT 'generic', last_sync_at TIMESTAMP, config JSON DEFAULT '{}',
-        created_at TIMESTAMP DEFAULT now())""",
-    """CREATE TABLE IF NOT EXISTS bank_statements (
-        id UUID PRIMARY KEY, organization_id UUID REFERENCES organizations(id),
-        account_id UUID REFERENCES bank_accounts(id), date_range VARCHAR,
-        source VARCHAR DEFAULT 'upload', raw JSON DEFAULT '[]',
-        imported_by UUID REFERENCES profiles(id), created_at TIMESTAMP DEFAULT now())""",
-    """CREATE TABLE IF NOT EXISTS reconciliation_items (
-        id UUID PRIMARY KEY, organization_id UUID REFERENCES organizations(id),
-        statement_id UUID REFERENCES bank_statements(id), statement_line JSON DEFAULT '{}',
-        entry_id UUID REFERENCES journal_entries(id), status VARCHAR DEFAULT 'unmatched',
-        confidence FLOAT DEFAULT 0, matched_at TIMESTAMP, matched_by UUID REFERENCES profiles(id),
-        created_at TIMESTAMP DEFAULT now())""",
-    """CREATE TABLE IF NOT EXISTS chat_sessions (
-        id UUID PRIMARY KEY, organization_id UUID REFERENCES organizations(id),
-        user_id UUID NOT NULL REFERENCES profiles(id),
-        title VARCHAR DEFAULT 'Nouvelle conversation', created_at TIMESTAMP DEFAULT now())""",
-    """CREATE TABLE IF NOT EXISTS chat_messages (
-        id UUID PRIMARY KEY, session_id UUID NOT NULL REFERENCES chat_sessions(id),
-        role VARCHAR NOT NULL, content TEXT NOT NULL, context JSON DEFAULT '{}',
-        created_at TIMESTAMP DEFAULT now())""",
-    """CREATE TABLE IF NOT EXISTS webhook_events (
-        id UUID PRIMARY KEY, event_key VARCHAR UNIQUE, organization_id UUID REFERENCES organizations(id),
-        provider VARCHAR DEFAULT 'generic', event_type VARCHAR, payload JSON DEFAULT '{}',
-        status VARCHAR DEFAULT 'received', received_at TIMESTAMP DEFAULT now(), processed_at TIMESTAMP)""",
-    """CREATE TABLE IF NOT EXISTS chart_of_accounts (
-        id UUID PRIMARY KEY, organization_id UUID NOT NULL REFERENCES organizations(id),
-        account_number VARCHAR(20) NOT NULL, account_name VARCHAR NOT NULL, account_type VARCHAR(20),
-        parent_id UUID REFERENCES chart_of_accounts(id), is_active BOOLEAN NOT NULL DEFAULT TRUE,
-        created_at TIMESTAMP DEFAULT now(),
-        CONSTRAINT uq_chart_org_account UNIQUE (organization_id, account_number))""",
-]
+ALEMBIC_INI = Path(__file__).resolve().parent / "alembic.ini"
 
-_PG_MIGRATIONS = [
-    "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS subscription_status VARCHAR DEFAULT 'inactive'",
-    "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS subscription_expires_at TIMESTAMP",
-    "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS stripe_customer_id VARCHAR",
-    "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS stripe_subscription_id VARCHAR",
-    "ALTER TABLE profiles DROP CONSTRAINT IF EXISTS profiles_id_fkey",
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS email VARCHAR",
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS hashed_password VARCHAR",
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE",
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS invited_by UUID",
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE analyses ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP",
-    "ALTER TABLE analyses ADD COLUMN IF NOT EXISTS file_sha256 VARCHAR",
-    "ALTER TABLE analyses ADD COLUMN IF NOT EXISTS data_quality JSON DEFAULT '[]'",
-    "ALTER TABLE analyses ADD COLUMN IF NOT EXISTS llm_status VARCHAR DEFAULT ''",
-    "ALTER TABLE analyses ADD COLUMN IF NOT EXISTS engine_version VARCHAR DEFAULT ''",
-    "ALTER TABLE analyses ADD COLUMN IF NOT EXISTS error_message VARCHAR DEFAULT ''",
-    "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS organization_id UUID",
-    "ALTER TABLE password_resets ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0",
-    # Les anciens OTP étaient stockés en clair : on les invalide tous.
-    "UPDATE password_resets SET used = TRUE WHERE used = FALSE AND length(otp) < 64",
-    "CREATE INDEX IF NOT EXISTS ix_profiles_organization_id ON profiles (organization_id)",
-    "CREATE INDEX IF NOT EXISTS ix_analyses_user_id ON analyses (user_id)",
-    "CREATE INDEX IF NOT EXISTS ix_analyses_organization_id ON analyses (organization_id)",
-    "CREATE INDEX IF NOT EXISTS ix_analyses_created_at ON analyses (created_at)",
-    "CREATE INDEX IF NOT EXISTS ix_audit_logs_user_id ON audit_logs (user_id)",
-    "CREATE INDEX IF NOT EXISTS ix_audit_logs_organization_id ON audit_logs (organization_id)",
-    "CREATE INDEX IF NOT EXISTS ix_audit_logs_created_at ON audit_logs (created_at)",
-    "CREATE INDEX IF NOT EXISTS ix_uploads_user_id ON uploads (user_id)",
-    "CREATE INDEX IF NOT EXISTS ix_payments_organization_id ON payments (organization_id)",
-    "CREATE INDEX IF NOT EXISTS ix_payments_status ON payments (status)",
-    # Lot 1 : colonnes ajoutées à journal_entries (table créée au Lot 0)
-    "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS label VARCHAR",
-    "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS journal_code VARCHAR(4) DEFAULT 'OD'",
-    "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS currency VARCHAR(3) DEFAULT 'CDF'",
-    "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS transfer_ref VARCHAR",
-    "ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS validated_at TIMESTAMP",
-    "CREATE INDEX IF NOT EXISTS ix_journal_entries_transfer_ref ON journal_entries (transfer_ref)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS uq_chart_org_account_idx ON chart_of_accounts (organization_id, account_number)",
-]
+
+def _alembic_config():
+    from alembic.config import Config as AlembicConfig
+
+    cfg = AlembicConfig(str(ALEMBIC_INI))
+    cfg.attributes["url"] = config.DATABASE_MIGRATIONS_URL or SQLALCHEMY_DATABASE_URL
+    return cfg
+
+
+def migrer_base() -> None:
+    """Applique toutes les migrations Alembic (alembic upgrade head)."""
+    from alembic import command
+
+    command.upgrade(_alembic_config(), "head")
+
+
+def version_base() -> tuple[str | None, str]:
+    """(version actuelle de la base, dernière version connue du code)."""
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
+    head = ScriptDirectory.from_config(_alembic_config()).get_current_head()
+    with engine.connect() as conn:
+        actuelle = MigrationContext.configure(conn).get_current_revision()
+    return actuelle, head
 
 
 def init_db() -> None:
-    """Crée les tables et applique les migrations. Lève une erreur en cas d'échec
-    (l'application ne doit pas démarrer avec une base incohérente)."""
+    """Prépare les dossiers et vérifie le schéma de la base.
+
+    - Développement et tests : les migrations sont appliquées automatiquement.
+    - Production : elles ne le sont JAMAIS au démarrage (pas de modification des
+      données de production sans intervention humaine). Si la base n'est pas à jour,
+      le serveur refuse de démarrer : lancer `alembic upgrade head` d'abord.
+    """
     config.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     config.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-
-    if IS_SQLITE:
-        Base.metadata.create_all(bind=engine)
-        logger.info("Base SQLite initialisée")
+    if config.IS_DEV:
+        migrer_base()
+        logger.info("Base à jour (migrations appliquées)")
         return
-
-    with engine.connect() as conn:
-        for stmt in _PG_DDL:
-            conn.execute(text(stmt))
-        conn.commit()
-    with engine.connect() as conn:
-        for stmt in _PG_MIGRATIONS:
-            conn.execute(text(stmt))
-        conn.commit()
-    logger.info("Base PostgreSQL initialisée")
+    actuelle, head = version_base()
+    if actuelle != head:
+        raise RuntimeError(
+            f"Schéma de base en version {actuelle!r}, attendu {head!r} : lancer "
+            "`cd Backend && alembic upgrade head` (voir docs/MISE_EN_PRODUCTION_COMPTABILITE.md)."
+        )
+    logger.info("Base à jour (version %s)", actuelle)
 
 
 # ---------- SESSION ----------
