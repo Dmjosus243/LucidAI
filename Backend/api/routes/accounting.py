@@ -12,14 +12,20 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from api.audit import log_action
-from api.dependencies import client_ip, get_current_user, is_super_admin, require_manager_or_above
-from database import ChartOfAccount, ExchangeRate, Organization, Profile, get_db
+from api.dependencies import (
+    client_ip, get_current_user, is_super_admin, require_manager_or_above, require_org_admin,
+)
+from database import ChartOfAccount, ExchangeRate, JournalEntry, Organization, Profile, get_db
 from engine.accounting import (
     check_transfers, get_balance_sheet, get_income_statement, get_journal, get_ledger, get_trial_balance,
 )
 from engine.ecritures import DEVISE_COMPTABLE, DEVISES, EcritureInvalide, to_taux
 from services.ecritures_service import (
-    creer_ecriture, ecriture_de_l_organisation, rejeter_ecriture, serialiser, valider_ecriture,
+    contre_passer, creer_ecriture, ecriture_de_l_organisation, rejeter_ecriture, serialiser,
+    supprimer_ecriture, to_date, valider_ecriture,
+)
+from services.periodes import (
+    cloturer_periode, journaux, lister_periodes, periode_de_l_organisation, rouvrir_periode, serialiser_periode,
 )
 
 router = APIRouter(prefix="/accounting", tags=["Comptabilité"])
@@ -149,7 +155,7 @@ def validate_entry(entry_id: uuid.UUID, request: Request, org_id: uuid.UUID = De
 def reject_entry(entry_id: uuid.UUID, request: Request, org_id: uuid.UUID = Depends(organisation_cible),
                  db: Session = Depends(get_db), user: Profile = Depends(get_current_user)):
     require_manager_or_above(user)
-    entry = rejeter_ecriture(ecriture_de_l_organisation(db, entry_id, org_id))
+    entry = rejeter_ecriture(db, ecriture_de_l_organisation(db, entry_id, org_id))
     db.commit()
     log_action(db, user.id, "accounting.entry_reject", {"entry_ref": entry.entry_ref},
                client_ip(request), org_id)
@@ -206,3 +212,109 @@ def create_rate(req: TauxIn, request: Request, org_id: uuid.UUID = Depends(organ
                {"currency": devise, "rate_date": req.rate_date.isoformat(), "rate": str(taux)},
                client_ip(request), org_id)
     return _taux_json(t)
+
+
+# ---------- Liste, suppression et contre-passation des écritures ----------
+
+STATUTS = {"pending", "validated", "rejected", "a_corriger"}
+
+
+@router.get("/entries")
+def list_entries(org_id: uuid.UUID = Depends(organisation_cible), db: Session = Depends(get_db),
+                 status: str | None = Query(None, max_length=12), journal_code: str | None = Query(None, max_length=4),
+                 date_from: str | None = None, date_to: str | None = None,
+                 limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0)):
+    """Écritures de l'organisation, de la plus récente à la plus ancienne."""
+    q = db.query(JournalEntry).filter(JournalEntry.organization_id == org_id)
+    if status:
+        if status not in STATUTS:
+            raise HTTPException(422, f"Statut inconnu : {status}")
+        q = q.filter(JournalEntry.status == status)
+    if journal_code:
+        q = q.filter(JournalEntry.journal_code == journal_code.upper())
+    if date_from:
+        q = q.filter(JournalEntry.date >= to_date(date_from))
+    if date_to:
+        q = q.filter(JournalEntry.date <= to_date(date_to))
+    total = q.count()
+    rows = (q.order_by(JournalEntry.date.desc(), JournalEntry.created_at.desc())
+            .offset(offset).limit(limit).all())
+    return {"total": total, "entries": [serialiser(e) for e in rows]}
+
+
+@router.delete("/entries/{entry_id}")
+def delete_entry(entry_id: uuid.UUID, request: Request, org_id: uuid.UUID = Depends(organisation_cible),
+                 db: Session = Depends(get_db), user: Profile = Depends(get_current_user)):
+    """Supprime une écriture non validée. 409 si elle est validée ou en période fermée."""
+    require_manager_or_above(user)
+    entry = ecriture_de_l_organisation(db, entry_id, org_id)
+    ref = entry.entry_ref
+    supprimer_ecriture(db, entry)
+    db.commit()
+    log_action(db, user.id, "accounting.entry_delete", {"entry_ref": ref}, client_ip(request), org_id)
+    return {"ok": True, "entry_ref": ref}
+
+
+class ContrePassationIn(BaseModel):
+    motif: str = Field(min_length=3, max_length=150)
+    date: str | None = Field(default=None, max_length=10, description="Par défaut : aujourd'hui")
+
+
+@router.post("/entries/{entry_id}/reverse")
+def reverse_entry(entry_id: uuid.UUID, req: ContrePassationIn, request: Request,
+                  org_id: uuid.UUID = Depends(organisation_cible), db: Session = Depends(get_db),
+                  user: Profile = Depends(get_current_user)):
+    """Contre-passe une écriture validée : écriture inverse validée et numérotée."""
+    require_manager_or_above(user)
+    origine = ecriture_de_l_organisation(db, entry_id, org_id)
+    inverse = contre_passer(db, origine, user, date=req.date, motif=req.motif.strip())
+    db.commit()
+    log_action(db, user.id, "accounting.entry_reverse",
+               {"origine": origine.numero, "contre_passation": inverse.numero, "motif": req.motif.strip()},
+               client_ip(request), org_id)
+    return serialiser(inverse)
+
+
+# ---------- Journaux et périodes ----------
+
+@router.get("/journals")
+def list_journals(org_id: uuid.UUID = Depends(organisation_cible), db: Session = Depends(get_db)):
+    return [{"code": j.code, "name": j.name} for j in journaux(db, org_id)]
+
+
+@router.get("/periods")
+def list_periods(year: int = Query(..., ge=2000, le=2100), org_id: uuid.UUID = Depends(organisation_cible),
+                 db: Session = Depends(get_db)):
+    """Les douze périodes de l'exercice (créées au besoin, ouvertes)."""
+    periodes = lister_periodes(db, org_id, year)
+    db.commit()
+    return [serialiser_periode(p) for p in periodes]
+
+
+@router.post("/periods/{period_id}/close")
+def close_period(period_id: uuid.UUID, request: Request, org_id: uuid.UUID = Depends(organisation_cible),
+                 db: Session = Depends(get_db), user: Profile = Depends(get_current_user)):
+    """Ferme la période (gestionnaire). 409 s'il reste des écritures en attente."""
+    require_manager_or_above(user)
+    p = cloturer_periode(db, periode_de_l_organisation(db, period_id, org_id), user)
+    db.commit()
+    log_action(db, user.id, "accounting.period_close", {"period": p.start_date.isoformat()},
+               client_ip(request), org_id)
+    return serialiser_periode(p)
+
+
+class ReouvertureIn(BaseModel):
+    motif: str = Field(min_length=3, max_length=300)
+
+
+@router.post("/periods/{period_id}/reopen")
+def reopen_period(period_id: uuid.UUID, req: ReouvertureIn, request: Request,
+                  org_id: uuid.UUID = Depends(organisation_cible), db: Session = Depends(get_db),
+                  user: Profile = Depends(get_current_user)):
+    """Rouvre une période fermée : administrateur seulement, motif inscrit au journal d'audit."""
+    require_org_admin(user)
+    p = rouvrir_periode(periode_de_l_organisation(db, period_id, org_id))
+    db.commit()
+    log_action(db, user.id, "accounting.period_reopen",
+               {"period": p.start_date.isoformat(), "motif": req.motif.strip()}, client_ip(request), org_id)
+    return serialiser_periode(p)
