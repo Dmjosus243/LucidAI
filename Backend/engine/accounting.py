@@ -68,7 +68,7 @@ def _ecritures(db: Session, organization_id, statuts, date_from=None, date_to=No
             ignorees.append({"entry_ref": e.entry_ref, "raison": "lignes absentes ou déséquilibrées"})
             continue
         retenues.append((e, e.date, lignes))
-    retenues.sort(key=lambda t: (t[1] or date.min, t[0].entry_ref or ""))
+    retenues.sort(key=lambda t: (t[1] or date.min, t[0].numero or "~", t[0].entry_ref or ""))
     return retenues, ignorees
 
 
@@ -100,7 +100,7 @@ def get_ledger(db: Session, organization_id, account_number=None, date_from=None
             c["td"] += ln["debit"]
             c["tc"] += ln["credit"]
             c["entries"].append({
-                "date": d.isoformat() if d else None, "entry_ref": e.entry_ref,
+                "date": d.isoformat() if d else None, "entry_ref": e.entry_ref, "numero": e.numero,
                 "journal_code": e.journal_code, "label": ln["label"] or (e.label or ""),
                 "debit": _f(ln["debit"]), "credit": _f(ln["credit"]),
                 "solde_cumule": _f(c["td"] - c["tc"]),
@@ -167,7 +167,9 @@ def get_journal(db: Session, organization_id, date_from=None, date_to=None, jour
         if journal_code and e.journal_code != journal_code:
             continue
         out.append({
-            "id": str(e.id), "entry_ref": e.entry_ref, "date": d.isoformat() if d else None,
+            "id": str(e.id), "entry_ref": e.entry_ref, "numero": e.numero,
+            "reverses_id": str(e.reverses_id) if e.reverses_id else None,
+            "date": d.isoformat() if d else None,
             "journal_code": e.journal_code, "label": e.label, "currency": e.currency,
             "source": e.source, "status": e.status, "confidence": e.confidence,
             "transfer_ref": e.transfer_ref,

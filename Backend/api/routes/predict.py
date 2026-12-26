@@ -140,7 +140,7 @@ async def reject_prediction(
     if not is_manager_or_above(user):
         raise HTTPException(403, "Réservé au manager ou au-dessus")
     entry = _get_scoped_entry(db, user, entry_id)
-    rejeter_ecriture(entry)
+    rejeter_ecriture(db, entry)
     db.commit()
     log_action(db, str(user.id), "predict.reject", {"entry_ref": entry.entry_ref})
     return {"ok": True, "entry_ref": entry.entry_ref, "status": "rejected"}
