@@ -10,6 +10,7 @@ from engine.ecritures import (
     DEVISE_COMPTABLE, DEVISES, STATUT_A_CORRIGER, EcritureInvalide, controler_ecriture,
     convertir_en_cdf, lignes_de, lignes_json, verifier_comptes,
 )
+from services.caisse import verifier_caisse_non_creditrice, verifier_devise_caisse
 from services.periodes import prochain_numero, verifier_journal, verifier_periode_ouverte
 from services.plan_comptable import comptes_actifs
 
@@ -70,6 +71,8 @@ def creer_ecriture(
     if currency != DEVISE_COMPTABLE:
         taux = taux_du_jour(db, organization_id, currency, jour)
         lignes = convertir_en_cdf(lignes, taux)
+    verifier_devise_caisse(lignes, currency)
+    verifier_caisse_non_creditrice(db, organization_id, lignes, jour)
     entry = JournalEntry(
         id=uuid.uuid4(), organization_id=organization_id, user_id=user.id,
         entry_ref=entry_ref or f"OD-{uuid.uuid4().hex[:10].upper()}", date=jour, label=(label or "")[:200],
@@ -147,6 +150,10 @@ def contre_passer(db: Session, entry: JournalEntry, user: Profile, *, date=None,
     if jour < entry.date:
         raise HTTPException(422, "La contre-passation ne peut pas précéder l'écriture d'origine")
     verifier_periode_ouverte(db, entry.organization_id, jour, "contre-passation")
+    # Contre-passer une entrée de caisse est une sortie : la caisse ne doit pas devenir créditrice
+    verifier_caisse_non_creditrice(db, entry.organization_id, [
+        {"account_number": ln.account.account_number, "debit": ln.credit, "credit": ln.debit,
+         "debit_devise": ln.credit_devise, "credit_devise": ln.debit_devise} for ln in entry.lines], jour)
     inverse = JournalEntry(
         id=uuid.uuid4(), organization_id=entry.organization_id, user_id=user.id,
         entry_ref=f"CP-{uuid.uuid4().hex[:10].upper()}", date=jour,
