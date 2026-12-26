@@ -1,7 +1,8 @@
 """Écritures comptables : format unique des lignes et contrôles.
 
-Format UNIQUE d'une ligne (stockée en JSON dans journal_entries.lines) :
-    {"account_number": "571", "debit": 100000.0, "credit": 0.0, "label": "Vente comptoir"}
+Format UNIQUE d'une ligne (entrée et sortie de l'API) :
+    {"account_number": "5711", "debit": 100000.0, "credit": 0.0, "label": "Vente comptoir"}
+Stockage : table journal_entry_lines, montants Numeric(18,2) en CDF.
 
 Règles vérifiées avant toute création ou validation :
   - au moins deux lignes ;
@@ -9,8 +10,12 @@ Règles vérifiées avant toute création ou validation :
   - total débit = total crédit (au centime) ;
   - chaque compte existe dans le plan de l'organisation ET est actif.
 
-Les calculs se font en Decimal (jamais en float). Le stockage JSON garde des nombres
-à 2 décimales en attendant la table journal_entry_lines en Numeric(18,2) (Lot 2).
+Les calculs se font en Decimal (jamais en float).
+
+Devises : une écriture saisie en USD garde ses montants USD (debit_devise /
+credit_devise) ; ses montants en CDF (débit / crédit, ceux des états) valent
+montant × taux, arrondis au centime. L'écart d'arrondi éventuel est porté sur la
+plus grande ligne du côté le plus faible, pour que l'écriture reste équilibrée en CDF.
 """
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
@@ -21,6 +26,9 @@ DEVISES = {"CDF", "USD"}
 STATUTS_DEFINITIFS = {"validated"}
 # Une balance « provisoire » inclut les écritures en attente ; les rejetées ne comptent jamais.
 STATUTS_PROVISOIRES = {"validated", "pending"}
+# Écriture ancienne que la migration 0003 n'a pas pu convertir : hors des états, à ressaisir.
+STATUT_A_CORRIGER = "a_corriger"
+DEVISE_COMPTABLE = "CDF"
 
 
 class EcritureInvalide(ValueError):
@@ -80,20 +88,63 @@ def verifier_comptes(lignes: list[dict], comptes_actifs: dict) -> None:
         )
 
 
-def lignes_pour_stockage(lignes: list[dict]) -> list[dict]:
-    """Lignes normalisées -> JSON (nombres à 2 décimales)."""
-    return [{"account_number": ln["account_number"], "debit": float(ln["debit"]),
-             "credit": float(ln["credit"]), "label": ln["label"]} for ln in lignes]
+def lignes_json(lignes: list[dict]) -> list[dict]:
+    """Lignes normalisées -> nombres JSON (2 décimales), pour les réponses de l'API."""
+    out = []
+    for ln in lignes:
+        item = {"account_number": ln["account_number"], "debit": float(ln["debit"]),
+                "credit": float(ln["credit"]), "label": ln["label"]}
+        if ln.get("debit_devise") is not None or ln.get("credit_devise") is not None:
+            item["debit_devise"] = float(ln.get("debit_devise") or ZERO)
+            item["credit_devise"] = float(ln.get("credit_devise") or ZERO)
+        out.append(item)
+    return out
 
 
-def lignes_stockees(entry_lines) -> list[dict] | None:
-    """Relit les lignes d'une écriture stockée. None si elles ne respectent pas le
-    format unique (écriture ancienne non migrée) : l'écriture est alors ignorée par
-    les états financiers et signalée."""
-    try:
-        return normaliser_lignes(entry_lines)
-    except EcritureInvalide:
+def lignes_de(entry) -> list[dict] | None:
+    """Lignes d'une écriture enregistrée (relation entry.lines), en Decimal.
+    None si l'écriture n'a pas de lignes exploitables (statut « a_corriger »)."""
+    lignes = []
+    for ln in entry.lines or []:
+        if ln.account is None:
+            return None
+        lignes.append({
+            "account_number": ln.account.account_number, "label": ln.label or "",
+            "debit": Decimal(ln.debit or 0).quantize(CENT), "credit": Decimal(ln.credit or 0).quantize(CENT),
+            "debit_devise": ln.debit_devise, "credit_devise": ln.credit_devise,
+        })
+    if len(lignes) < 2:
         return None
+    if sum((ln["debit"] for ln in lignes), ZERO) != sum((ln["credit"] for ln in lignes), ZERO):
+        return None
+    return lignes
+
+
+def to_taux(value) -> Decimal:
+    """Taux de change > 0, 6 décimales au plus."""
+    try:
+        t = Decimal(repr(value) if isinstance(value, float) else str(value))
+    except (InvalidOperation, ValueError):
+        raise EcritureInvalide(f"Taux invalide : {value!r}")
+    if not t.is_finite() or t <= 0:
+        raise EcritureInvalide("Le taux de change doit être strictement positif")
+    return t.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+
+
+def convertir_en_cdf(lignes: list[dict], taux: Decimal) -> list[dict]:
+    """Lignes saisies en devise -> lignes en CDF, montants devise conservés.
+    Reste équilibrée : l'écart d'arrondi va sur la plus grande ligne du côté le plus faible."""
+    out = []
+    for ln in lignes:
+        out.append({**ln, "debit_devise": ln["debit"], "credit_devise": ln["credit"],
+                    "debit": (ln["debit"] * taux).quantize(CENT, rounding=ROUND_HALF_UP),
+                    "credit": (ln["credit"] * taux).quantize(CENT, rounding=ROUND_HALF_UP)})
+    ecart = sum((ln["debit"] for ln in out), ZERO) - sum((ln["credit"] for ln in out), ZERO)
+    if ecart:
+        cote = "credit" if ecart > 0 else "debit"
+        cible = max((ln for ln in out if ln[cote] > 0), key=lambda ln: ln[cote])
+        cible[cote] += abs(ecart)
+    return out
 
 
 def controler_ecriture(raw_lines, comptes_actifs: dict) -> list[dict]:

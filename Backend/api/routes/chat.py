@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db, Profile, Organization, ChatSession, ChatMessage, JournalEntry, Analysis
 from api.dependencies import get_current_user
+from engine.ecritures import lignes_de, lignes_json
 from engine.recommender import answer
 
 router = APIRouter(tags=["chat"])
@@ -50,8 +51,8 @@ def _gather_org_data(db: Session, org_id) -> dict:
         "entries": [
             {
                 "source": e.source,
-                "lines": e.lines or [],
-                "date": e.date,
+                "lines": lignes_json(lignes_de(e) or []),
+                "date": e.date.isoformat() if e.date else None,
             }
             for e in entries
         ],

@@ -10,7 +10,7 @@ from database import get_db, Profile, Organization, JournalEntry, BankStatement,
 from api.dependencies import get_current_user, is_manager_or_above
 from api.audit import log_action
 from config import config
-from engine.ecritures import ZERO, lignes_stockees
+from engine.ecritures import ZERO, lignes_de
 from engine.reconciliation import reconcile, automation_rate
 
 router = APIRouter(tags=["recon"])
@@ -82,7 +82,7 @@ def _journal_lines(db: Session, org_id) -> list:
                .filter(JournalEntry.organization_id == org_id, JournalEntry.status == "validated").all())
     lines = []
     for e in entries:
-        lignes = lignes_stockees(e.lines)
+        lignes = lignes_de(e)
         if not lignes:
             continue
         mouvement = sum((ln["debit"] - ln["credit"] for ln in lignes if ln["account_number"].startswith("52")),
@@ -90,7 +90,7 @@ def _journal_lines(db: Session, org_id) -> list:
         if mouvement == 0:
             continue
         lines.append({
-            "date": e.date,
+            "date": e.date.isoformat() if e.date else None,
             "label": e.label or lignes[0]["label"],
             "amount": float(mouvement),
             "ref": e.entry_ref,

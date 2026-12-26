@@ -7,8 +7,9 @@ Règles :
   - seules les écritures « validated » entrent dans les états ; une balance
     « provisoire » (paramètre explicite) ajoute les écritures « pending » ;
     les écritures « rejected » n'entrent jamais ;
-  - une écriture dont les lignes ne respectent pas le format unique est exclue et
-    listée dans « ecritures_ignorees » (à migrer, voir scripts/migrer_lignes_ecritures.py) ;
+  - une écriture que la migration 0003 n'a pas pu convertir (statut « a_corriger »)
+    est exclue et listée dans « ecritures_ignorees » (à ressaisir) ;
+  - les montants sont ceux des lignes en CDF (journal_entry_lines, Numeric(18,2)) ;
   - résultat = classes 6 et 7 + classes 81 à 89 (HAO, participation, impôts) ;
     il est reporté au passif (compte 13) dans le bilan ;
   - un compte de trésorerie (classe 5) créditeur figure en trésorerie-passif.
@@ -19,7 +20,7 @@ from decimal import Decimal
 from sqlalchemy.orm import Session
 
 from database import JournalEntry
-from engine.ecritures import STATUTS_DEFINITIFS, STATUTS_PROVISOIRES, ZERO, lignes_stockees
+from engine.ecritures import STATUT_A_CORRIGER, STATUTS_DEFINITIFS, STATUTS_PROVISOIRES, ZERO, lignes_de
 from services.plan_comptable import intitules
 
 COMPTE_VIREMENTS = "585"
@@ -49,24 +50,24 @@ def parse_date(value) -> date | None:
 def _ecritures(db: Session, organization_id, statuts, date_from=None, date_to=None):
     """(écritures retenues avec leurs lignes, écritures ignorées)."""
     d_from, d_to = parse_date(date_from), parse_date(date_to)
-    rows = (
-        db.query(JournalEntry)
-        .filter(JournalEntry.organization_id == organization_id, JournalEntry.status.in_(statuts))
-        .all()
-    )
+    base = db.query(JournalEntry).filter(JournalEntry.organization_id == organization_id)
+    q = base.filter(JournalEntry.status.in_(statuts))
+    if d_from:
+        q = q.filter(JournalEntry.date >= d_from)
+    if d_to:
+        q = q.filter(JournalEntry.date <= d_to)
     retenues, ignorees = [], []
-    for e in rows:
-        d = parse_date(e.date)
-        if (d_from or d_to) and d is None:
-            ignorees.append({"entry_ref": e.entry_ref, "raison": "date illisible"})
-            continue
-        if d_from and d < d_from or d_to and d > d_to:
-            continue
-        lignes = lignes_stockees(e.lines)
+    if d_from or d_to:
+        for e in base.filter(JournalEntry.status.in_(statuts), JournalEntry.date.is_(None)):
+            ignorees.append({"entry_ref": e.entry_ref, "raison": "écriture sans date"})
+    for e in base.filter(JournalEntry.status == STATUT_A_CORRIGER):
+        ignorees.append({"entry_ref": e.entry_ref, "raison": "écriture ancienne inconvertible, à ressaisir"})
+    for e in q.all():
+        lignes = lignes_de(e)
         if lignes is None:
-            ignorees.append({"entry_ref": e.entry_ref, "raison": "lignes au format ancien ou déséquilibrées"})
+            ignorees.append({"entry_ref": e.entry_ref, "raison": "lignes absentes ou déséquilibrées"})
             continue
-        retenues.append((e, d, lignes))
+        retenues.append((e, e.date, lignes))
     retenues.sort(key=lambda t: (t[1] or date.min, t[0].entry_ref or ""))
     return retenues, ignorees
 
@@ -99,7 +100,7 @@ def get_ledger(db: Session, organization_id, account_number=None, date_from=None
             c["td"] += ln["debit"]
             c["tc"] += ln["credit"]
             c["entries"].append({
-                "date": d.isoformat() if d else e.date, "entry_ref": e.entry_ref,
+                "date": d.isoformat() if d else None, "entry_ref": e.entry_ref,
                 "journal_code": e.journal_code, "label": ln["label"] or (e.label or ""),
                 "debit": _f(ln["debit"]), "credit": _f(ln["credit"]),
                 "solde_cumule": _f(c["td"] - c["tc"]),
@@ -166,7 +167,7 @@ def get_journal(db: Session, organization_id, date_from=None, date_to=None, jour
         if journal_code and e.journal_code != journal_code:
             continue
         out.append({
-            "id": str(e.id), "entry_ref": e.entry_ref, "date": d.isoformat() if d else e.date,
+            "id": str(e.id), "entry_ref": e.entry_ref, "date": d.isoformat() if d else None,
             "journal_code": e.journal_code, "label": e.label, "currency": e.currency,
             "source": e.source, "status": e.status, "confidence": e.confidence,
             "transfer_ref": e.transfer_ref,
@@ -325,7 +326,7 @@ def _controle_585(retenues) -> dict:
         g = par_ref.setdefault(ref, {"transfer_ref": e.transfer_ref, "solde": ZERO, "ecritures": []})
         g["solde"] += mouvement
         g["ecritures"].append({"entry_ref": e.entry_ref, "journal_code": e.journal_code,
-                               "date": d.isoformat() if d else e.date, "montant_585": _f(mouvement)})
+                               "date": d.isoformat() if d else None, "montant_585": _f(mouvement)})
     non_apparies = [
         {"transfer_ref": g["transfer_ref"], "solde": _f(g["solde"]), "ecritures": g["ecritures"]}
         for g in par_ref.values() if g["solde"] != 0

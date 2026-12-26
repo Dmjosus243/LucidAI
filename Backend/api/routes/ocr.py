@@ -13,6 +13,7 @@ from api.dependencies import get_current_user, is_manager_or_above
 from api.audit import log_action
 from config import config
 from engine.ocr_pipeline import OCRUnavailable, extract_document
+from services.ecritures_service import serialiser
 
 router = APIRouter(tags=["ocr"])
 
@@ -240,16 +241,4 @@ async def list_journal_entries(
         .limit(limit)
         .all()
     )
-    return [
-        {
-            "id": str(e.id),
-            "entry_ref": e.entry_ref,
-            "date": e.date,
-            "source": e.source,
-            "confidence": e.confidence,
-            "status": e.status,
-            "lines": e.lines or [],
-            "created_at": e.created_at.isoformat() if e.created_at else None,
-        }
-        for e in entries
-    ]
+    return [serialiser(e) for e in entries]
