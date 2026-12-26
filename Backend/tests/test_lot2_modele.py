@@ -139,7 +139,7 @@ def test_taux_unique_par_jour_et_isole_par_organisation(client, make_user):
 def test_base_de_test_a_jour_apres_init_db():
     from database import version_base
     actuelle, head = version_base()
-    assert actuelle == head == "0003"
+    assert actuelle == head == "0004"
 
 
 def test_production_refuse_de_demarrer_si_la_base_n_est_pas_a_jour(monkeypatch):
@@ -279,9 +279,9 @@ def test_declencheurs_postgresql(pg_url):
             with c.begin():
                 c.execute(sa.text("UPDATE journal_entry_lines SET credit = 1000 WHERE entry_id = :i AND credit > 0"),
                           {"i": e1})
-                c.execute(sa.text("UPDATE journal_entries SET status = 'validated' WHERE id = :i"), {"i": e1})
+                c.execute(sa.text("UPDATE journal_entries SET status = 'validated', numero = 'OD-2026-000001' WHERE id = :i"), {"i": e1})
         with c.begin():
-            c.execute(sa.text("UPDATE journal_entries SET status = 'validated' WHERE id = :i"), {"i": e1})
+            c.execute(sa.text("UPDATE journal_entries SET status = 'validated', numero = 'OD-2026-000001' WHERE id = :i"), {"i": e1})
         for sql in ("UPDATE journal_entries SET label = 'x' WHERE id = :i",
                     "DELETE FROM journal_entries WHERE id = :i",
                     "UPDATE journal_entry_lines SET label = 'x' WHERE entry_id = :i",
