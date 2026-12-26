@@ -3,7 +3,7 @@
 Chaque opération de caisse {date, description, amount, direction, currency} devient
 une ou deux PROPOSITIONS d'écriture (statut « pending ») qu'un humain valide.
 
-  - Caisse : 571. Banque : 521. Virements de fonds caisse <-> banque : 585, en deux
+  - Caisse suivie par devise : 5711 (CDF), 5712 (USD). Banque : 521. Virements de fonds caisse <-> banque : 585, en deux
     écritures liées par une même transfer_ref (journal CA puis journal BQ).
   - Reconnaissance par mots ENTIERS (après suppression des accents) : « ca » n'est
     plus trouvé dans « location ».
@@ -23,9 +23,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from engine.ecritures import ZERO, EcritureInvalide, lignes_pour_stockage, to_decimal
+from engine.ecritures import ZERO, EcritureInvalide, lignes_json, to_decimal
 
-CAISSE = "571"
+CAISSE = "571"  # compte collectif ; les écritures utilisent le sous-compte de la devise
+CAISSE_PAR_DEVISE = {"CDF": "5711", "USD": "5712"}
 BANQUE = "521"
 VIREMENT = "585"
 
@@ -108,7 +109,8 @@ QUESTIONS_EXPERT = [
     "Remboursement de prêt : 162 (établissement de crédit, choisi) ou 168 / 462 selon le prêteur ? "
     "La part d'intérêts (671) doit être séparée du capital.",
     "Paiement de TVA à la DGI : 444 (choisi) ou sous-compte 4441 « TVA due » ?",
-    "Caisse en devises : sous-comptes 5711 (CDF) / 5712 (USD) au lieu de 571 unique ?",
+    "Caisse en devises : sous-comptes 5711 (CDF) / 5712 (USD) retenus au lieu de 571 unique "
+    "(écart avec le tableau de recette, qui attend 571) : à confirmer.",
     "IPR : 447 « impôts retenus à la source » (choisi) ; INPP et ONEM : quels comptes (431, 433, 64x) ?",
 ]
 
@@ -166,6 +168,7 @@ def predict_op(op: dict) -> dict | None:
     devise = (op.get("currency") or "CDF").upper()
 
     regle, confiance = classify(description, direction)
+    caisse = CAISSE_PAR_DEVISE.get(devise, CAISSE)
     base = {"date": date, "currency": devise, "description": description, "amount": float(montant),
             "direction": direction}
     if regle is None:
@@ -178,7 +181,7 @@ def predict_op(op: dict) -> dict | None:
         if regle.virement == "vers_banque":
             ecritures = [
                 {"journal_code": "CA", "lines": [_ligne(VIREMENT, montant, ZERO, label),
-                                                 _ligne(CAISSE, ZERO, montant, label)]},
+                                                 _ligne(caisse, ZERO, montant, label)]},
                 {"journal_code": "BQ", "lines": [_ligne(BANQUE, montant, ZERO, label),
                                                  _ligne(VIREMENT, ZERO, montant, label)]},
             ]
@@ -186,21 +189,21 @@ def predict_op(op: dict) -> dict | None:
             ecritures = [
                 {"journal_code": "BQ", "lines": [_ligne(VIREMENT, montant, ZERO, label),
                                                  _ligne(BANQUE, ZERO, montant, label)]},
-                {"journal_code": "CA", "lines": [_ligne(CAISSE, montant, ZERO, label),
+                {"journal_code": "CA", "lines": [_ligne(caisse, montant, ZERO, label),
                                                  _ligne(VIREMENT, ZERO, montant, label)]},
             ]
         for e in ecritures:
             e["transfer_ref"] = ref
     else:
         if direction == "in":
-            lignes = [_ligne(CAISSE, montant, ZERO, label), _ligne(regle.compte, ZERO, montant, label)]
+            lignes = [_ligne(caisse, montant, ZERO, label), _ligne(regle.compte, ZERO, montant, label)]
         else:
-            lignes = [_ligne(regle.compte, montant, ZERO, label), _ligne(CAISSE, ZERO, montant, label)]
+            lignes = [_ligne(regle.compte, montant, ZERO, label), _ligne(caisse, ZERO, montant, label)]
         ecritures = [{"journal_code": "CA", "transfer_ref": None, "lines": lignes}]
 
     for e in ecritures:
         e["entry_ref"] = _ref()
-        e["lines"] = lignes_pour_stockage(e["lines"])
+        e["lines"] = lignes_json(e["lines"])
     return {**base, "statut": "propose", "categorie": regle.categorie, "confiance": confiance,
             "libelle_regle": regle.libelle, "ecritures": ecritures}
 
