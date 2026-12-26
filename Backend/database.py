@@ -322,6 +322,43 @@ class AccountingPeriod(Base):
     __table_args__ = (UniqueConstraint("organization_id", "start_date", name="uq_periode_org_debut"),)
 
 
+class CashCount(Base):
+    """Billetage : comptage physique de la caisse d'une devise, comparé au solde théorique."""
+    __tablename__ = "cash_counts"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=False, index=True)
+    count_date = Column(Date, nullable=False)
+    currency = Column(String(3), nullable=False)
+    account_number = Column(String(20), nullable=False)
+    counted_total = Column(Numeric(18, 2), nullable=False)
+    theoretical_total = Column(Numeric(18, 2), nullable=False)
+    difference = Column(Numeric(18, 2), nullable=False)  # compté - théorique
+    # Écriture d'écart (en attente jusqu'à validation par un gestionnaire)
+    entry_id = Column(Uuid, ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True)
+    created_by = Column(Uuid, ForeignKey("profiles.id"), nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+
+    lines = relationship("CashCountLine", order_by="CashCountLine.denomination.desc()",
+                         cascade="all, delete-orphan", lazy="selectin")
+    entry = relationship("JournalEntry")
+
+
+class CashCountLine(Base):
+    __tablename__ = "cash_count_lines"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    count_id = Column(Uuid, ForeignKey("cash_counts.id", ondelete="CASCADE"), nullable=False)
+    denomination = Column(Numeric(18, 2), nullable=False)
+    quantity = Column(Integer, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("quantity >= 0", name="ck_billetage_quantite"),
+        CheckConstraint("denomination > 0", name="ck_billetage_coupure"),
+        UniqueConstraint("count_id", "denomination", name="uq_billetage_coupure"),
+    )
+
+
 class ExchangeRate(Base):
     """Taux de change saisi par l'organisation : 1 unité de devise = `rate` CDF."""
     __tablename__ = "exchange_rates"

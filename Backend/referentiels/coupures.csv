@@ -1,0 +1,20 @@
+# Coupures acceptées pour le billetage de caisse (Lot 2c).
+# Référence de travail À VÉRIFIER par l'organisation et un expert-comptable : coupures
+# effectivement en circulation et acceptées en RDC (BCC pour le franc congolais).
+# Les billets CDF de 1 à 20 FC et les pièces USD, rarement acceptées, sont exclus.
+devise;valeur;nature;a_verifier
+CDF;50;billet;oui
+CDF;100;billet;oui
+CDF;200;billet;oui
+CDF;500;billet;oui
+CDF;1000;billet;oui
+CDF;5000;billet;oui
+CDF;10000;billet;oui
+CDF;20000;billet;oui
+USD;1;billet;oui
+USD;2;billet;oui
+USD;5;billet;oui
+USD;10;billet;oui
+USD;20;billet;oui
+USD;50;billet;oui
+USD;100;billet;oui
