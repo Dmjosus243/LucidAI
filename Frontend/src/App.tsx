@@ -14,6 +14,10 @@ import { DocumentsOCR } from "./Pages/DocumentsOCR";
 import { Reconciliation } from "./Pages/Reconciliation";
 import { Assistant } from "./Pages/Assistant";
 import { Banking } from "./Pages/Banking";
+import { BrouillardCaisse } from "./Pages/BrouillardCaisse";
+import { Ecritures } from "./Pages/Ecritures";
+import { EtatsFinanciers } from "./Pages/EtatsFinanciers";
+import { Billetage } from "./Pages/Billetage";
 import type { ReactNode } from "react";
 
 const ProtectedRoute = ({ children }: { children: ReactNode }) => {
@@ -113,6 +117,38 @@ function App() {
             element={
               <ProtectedRoute>
                 <Banking />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/caisse"
+            element={
+              <ProtectedRoute>
+                <BrouillardCaisse />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/ecritures"
+            element={
+              <ProtectedRoute>
+                <Ecritures />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/etats"
+            element={
+              <ProtectedRoute>
+                <EtatsFinanciers />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/billetage"
+            element={
+              <ProtectedRoute>
+                <Billetage />
               </ProtectedRoute>
             }
           />
