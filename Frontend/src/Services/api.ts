@@ -452,3 +452,163 @@ export const validatePrediction = async (entryId: string) => {
 export const rejectPrediction = async (entryId: string) => {
   return api.post<{ ok: boolean; status: string }>(`/predict/${entryId}/reject`);
 };
+
+// ============================================================
+// Comptabilité (Lot 2d) : écritures, états, exports, caisse
+// ============================================================
+
+/** Message d'erreur lisible renvoyé par l'API (detail FastAPI, texte ou liste). */
+export const apiError = (err: unknown, fallback = "Échec de la requête"): string => {
+  const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) return detail.map((d) => (d as { msg?: string }).msg || "").join(" ; ") || fallback;
+  return fallback;
+};
+
+export interface AccountItem {
+  account_number: string;
+  account_name: string;
+  nature?: string | null;
+  is_active: boolean;
+}
+
+export interface PeriodFilter {
+  date_from?: string;
+  date_to?: string;
+}
+
+export const getAccounts = async () => api.get<AccountItem[]>("/accounting/accounts");
+
+export const listEntries = async (params: PeriodFilter & { status?: string; journal_code?: string; limit?: number; offset?: number }) =>
+  api.get<{ total: number; entries: JournalEntry[] }>("/accounting/entries", { params });
+
+export const validateEntry = async (id: string) => api.post<JournalEntry>(`/accounting/entries/${id}/validate`);
+export const rejectEntry = async (id: string) => api.post<JournalEntry>(`/accounting/entries/${id}/reject`);
+export const deleteEntry = async (id: string) => api.delete(`/accounting/entries/${id}`);
+export const reverseEntry = async (id: string, motif: string, date?: string) =>
+  api.post<JournalEntry>(`/accounting/entries/${id}/reverse`, { motif, date: date || undefined });
+
+export interface LedgerAccount {
+  account_number: string;
+  account_name: string;
+  entries: { date: string | null; entry_ref: string; numero: string | null; journal_code: string; label: string;
+    debit: number; credit: number; solde_cumule: number }[];
+  total_debit: number;
+  total_credit: number;
+  balance: number;
+}
+
+export interface IgnoredEntry { entry_ref: string; raison: string }
+
+export interface LedgerResponse { accounts: LedgerAccount[]; ecritures_ignorees: IgnoredEntry[] }
+
+export interface TrialBalanceResponse {
+  provisoire: boolean;
+  accounts: { account_number: string; account_name: string; total_debit: number; total_credit: number;
+    solde_debiteur: number; solde_crediteur: number }[];
+  totals: { total_debit: number; total_credit: number; total_solde_debiteur: number; total_solde_crediteur: number };
+  is_balanced: boolean;
+  ecritures_ignorees: IgnoredEntry[];
+}
+
+export interface AmountLine { account_number: string; account_name: string; montant: number }
+
+export interface IncomeStatementResponse {
+  charges: AmountLine[];
+  produits: AmountLine[];
+  total_charges: number;
+  total_produits: number;
+  resultat_activites_ordinaires: number;
+  resultat_hors_activites_ordinaires: number;
+  participation_des_travailleurs: number;
+  impots_sur_le_resultat: number;
+  resultat_net: number;
+  ecritures_ignorees: IgnoredEntry[];
+}
+
+export interface BalanceSheetResponse {
+  actif: Record<string, AmountLine[]>;
+  passif: Record<string, AmountLine[]>;
+  total_actif: number;
+  total_passif: number;
+  is_balanced: boolean;
+  ecritures_ignorees: IgnoredEntry[];
+}
+
+export const getLedger = async (params: PeriodFilter & { account_number?: string }) =>
+  api.get<LedgerResponse>("/accounting/ledger", { params });
+export const getTrialBalance = async (params: PeriodFilter & { provisoire?: boolean }) =>
+  api.get<TrialBalanceResponse>("/accounting/balance", { params });
+export const getIncomeStatement = async (params: PeriodFilter) =>
+  api.get<IncomeStatementResponse>("/accounting/income-statement", { params });
+export const getBalanceSheet = async (params: { date_to?: string }) =>
+  api.get<BalanceSheetResponse>("/accounting/balance-sheet", { params });
+
+export type StatementKind = "ledger" | "balance" | "income-statement" | "balance-sheet";
+
+/** Télécharge un état en PDF ou Excel (généré par le serveur). */
+export const downloadStatement = async (
+  etat: StatementKind, format: "pdf" | "xlsx", params: PeriodFilter & { provisoire?: boolean; account_number?: string },
+) => {
+  const res = await api.get(`/accounting/export/${etat}`, { params: { ...params, format }, responseType: "blob" });
+  const url = URL.createObjectURL(res.data as Blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${etat}_${params.date_to || "a-ce-jour"}.${format}`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+// ---------- Caisse ----------
+
+export type Currency = "CDF" | "USD";
+
+export interface CashBookOperation {
+  date: string;
+  label: string;
+  piece?: string;
+  direction: "in" | "out";
+  amount: number;
+  currency: Currency;
+}
+
+export interface CashBookProposal extends CashBookOperation {
+  statut: "propose" | "a_classer";
+  categorie: string;
+  compte_propose: string | null;
+  confiance: number;
+}
+
+export const previewCashBook = async (operations: CashBookOperation[]) =>
+  api.post<CashBookProposal[]>("/cash/book/preview", { operations });
+
+export const saveCashBook = async (
+  operations: (CashBookOperation & { account_number: string | null; compte_propose: string | null })[],
+) => api.post<{ created: JournalEntry[]; count: number }>("/cash/book", { operations });
+
+export interface CashCountItem {
+  id: string;
+  date: string;
+  currency: Currency;
+  account_number: string;
+  counted_total: number;
+  theoretical_total: number;
+  difference: number;
+  lines: { denomination: number; quantity: number; total: number }[];
+  entry: { id: string; entry_ref: string; status: string; numero: string | null } | null;
+  created_at: string | null;
+}
+
+export const getDenominations = async (currency: Currency) =>
+  api.get<{ currency: Currency; denominations: number[]; a_verifier: boolean }>("/cash/denominations", { params: { currency } });
+export const getCashBalance = async (date?: string) =>
+  api.get<{ date: string; caisses: { account_number: string; currency: Currency; solde: number }[] }>("/cash/balance", { params: { date } });
+export const createCashCount = async (data: { date: string; currency: Currency; lines: { denomination: number; quantity: number }[] }) =>
+  api.post<CashCountItem>("/cash/counts", data);
+export const getCashCounts = async () => api.get<CashCountItem[]>("/cash/counts");
+
+/** Montant au format français : 1 234 567,89 */
+export const fmt = (n: number | null | undefined) =>
+  n === null || n === undefined ? "" : n.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export const today = () => new Date().toISOString().slice(0, 10);
