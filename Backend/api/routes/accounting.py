@@ -4,10 +4,12 @@ Toutes exigent un jeton. L'organisation est TOUJOURS celle de l'utilisateur ; se
 super_admin peut en préciser une autre (paramètre organization_id). Un autre
 utilisateur qui en précise une différente de la sienne reçoit 404.
 """
+import re
 import uuid
 from datetime import date as Date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -24,6 +26,7 @@ from services.ecritures_service import (
     contre_passer, creer_ecriture, ecriture_de_l_organisation, rejeter_ecriture, serialiser,
     supprimer_ecriture, to_date, valider_ecriture,
 )
+from services.exports import ETATS, en_excel, en_pdf, tableau_de
 from services.periodes import (
     cloturer_periode, journaux, lister_periodes, periode_de_l_organisation, rouvrir_periode, serialiser_periode,
 )
@@ -318,3 +321,34 @@ def reopen_period(period_id: uuid.UUID, req: ReouvertureIn, request: Request,
     log_action(db, user.id, "accounting.period_reopen",
                {"period": p.start_date.isoformat(), "motif": req.motif.strip()}, client_ip(request), org_id)
     return serialiser_periode(p)
+
+
+# ---------- Exports PDF / Excel ----------
+
+@router.get("/export/{etat}")
+def export_statement(etat: str, request: Request, format: str = Query("pdf", pattern="^(pdf|xlsx)$"),
+                     date_from: str | None = None, date_to: str | None = None,
+                     provisoire: bool = False, account_number: str | None = Query(None, max_length=20),
+                     org_id: uuid.UUID = Depends(organisation_cible), db: Session = Depends(get_db),
+                     user: Profile = Depends(get_current_user)):
+    """Grand livre, balance, compte de résultat ou bilan en PDF ou Excel (mêmes chiffres que l'API)."""
+    if etat not in ETATS:
+        raise HTTPException(404, "État inconnu")
+    if etat == "ledger":
+        data = get_ledger(db, org_id, account_number, date_from, date_to)
+    elif etat == "balance":
+        data = get_trial_balance(db, org_id, date_from, date_to, provisoire=provisoire)
+    elif etat == "income-statement":
+        data = get_income_statement(db, org_id, date_from, date_to)
+    else:
+        data = get_balance_sheet(db, org_id, date_to)
+    org = db.get(Organization, org_id)
+    tableau = tableau_de(etat, data, org.name if org else "")
+    contenu = en_pdf(tableau) if format == "pdf" else en_excel(tableau)
+    media = "application/pdf" if format == "pdf" else \
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    # Nom de fichier : jamais de texte de la requête tel quel dans un en-tête HTTP
+    suffixe = re.sub(r"[^0-9-]", "", date_to or "") or "a-ce-jour"
+    nom = f"{etat}_{suffixe}.{format}"
+    log_action(db, user.id, "accounting.export", {"etat": etat, "format": format}, client_ip(request), org_id)
+    return Response(contenu, media_type=media, headers={"Content-Disposition": f'attachment; filename="{nom}"'})
